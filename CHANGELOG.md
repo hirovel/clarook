@@ -5,166 +5,19 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ## [Unreleased]
 
-### Added
-
-- `/trust` reviews the project resources of the current folder and trusts it without leaving the session. It opens the same page as at startup.
-- In a trusted git repository, files that change while the model runs a shell command are listed in `/diff` as `changed while bash ran`, `/files` can restore them byte for byte, and a turn that changed files only this way is reviewed too when `review` is on. For this, `git status` runs before and after each shell command. Ignored files, files a git filter rewrites and commands that change more than 500 files are not covered; the manual lists the limits. Nothing sent to the model changes, and `fileHistory` turns it off.
-- `clarook inspect` opens the inspector in a second terminal and follows a running session, or shows a closed one. It is read-only and updates after each reply, sub-agents included.
-- Each row of the request list has a bar for that request's input, drawn against the largest of the session: solid came from the cache, light was read again. `/inspect usage` lists the five tool results that added the most, and the request that first carried each.
-- The context figure in the status bar has a bar with a mark where automatic compaction starts. A compaction's card draws the replaced history and the summary at the same scale.
-- An MCP server can ask you for input during a tool call. A form names the server and what it wants to know; you submit, decline or cancel, and the time you take does not count toward the tool timeout. Answers go to that server only and are not saved in the session. `once`, RPC and the SDK do not offer this to servers. Asking to open a web page is not supported.
-- The progress an MCP server reports is shown while its tool runs, such as `34/120 · Fetching page 34`. It is not saved or sent to the model.
-- You can write to a running sub-agent: open it in `/tasks` and type in the row at the bottom. The message is delivered before its next request, kept in its own log, and quoted in the result the main conversation receives. If the run ends before reading it, the page and the card say so and show the text.
-- The status line shows how long the running tool has been running.
-- A turn of 10 seconds or more ends with one line: duration, clock time, requests and estimated cost, including the sub-agents it started. Reopening the session shows the same line.
-- On Linux and macOS, processes that a `bash` or `!` command leaves running are counted in the status line and listed in `/tasks`, where `x` stops the whole process group. On exit Clarook prints one line for each, with the command to stop it. It still stops none of them itself.
-- `/inspect usage-all` and `clarook sessions usage` add up all saved sessions: a calendar of tokens per local day, then requests, tokens, cached share and cost by model and by project. Requests copied into forks, duplicates and sub-agents count once. A model without a price says `price unknown`, and a cost that leaves something out starts with `≥`. The numbers are read from the session files each time; nothing is stored.
-- You can switch models while a turn is running, with `/model`, `set_model` over RPC or `setModel` in an extension. The request already sent finishes with the old model and the next one uses the new model. RPC clients no longer get an error for `set_model` during a turn. When a failed request is waiting for a retry, the switch ends the wait and the new model answers instead.
-- `/inspect` opens on pages you can turn: `Tab` moves between requests, events, compactions, the timeline, composition and the overview pages, and each page updates while a turn runs.
-- `/pipeline` shows about how many tokens compacting now would replace, or why nothing can be compacted. `/compact` writes the same estimate before it starts.
-- A sub-agent in `/tasks` opens on its outcome: state, time, requests, cost, failure reason and result, or what it is doing now. IDs, paths and the full brief moved to **Details**. Its log is divided by request and drawn like the conversation; `Ctrl+O` shows every record.
-- `t` on a request opens it on the timeline, and `Enter` on a timeline row opens that request.
-- Long sessions stay fast: at 3,000 steps the work between two requests takes less than a fifth of the time it did, and it hardly grows with the length of the session. Resuming a session of 830 steps takes about a third less time and draws only what is on screen, a long reply is no longer drawn again from its start for every new piece, `/inspect usage` opens about five times faster, `/session resume` lists 300 sessions in half the time, and large `/diff` views, reads of large files and file lists are quicker.
-- **Edit and resend** in `/session tree` goes back to just before one of your messages and puts its text and images into the input. The earlier route stays in the tree.
-- Alt+R, or **Search earlier inputs** in the palette, searches what you typed in this folder in this and earlier sessions and puts the chosen text into the input.
-- The mouse works on more than links in fullscreen mode: a click opens a folded step, opens one shortened result, or moves the cursor in the input. Clicking the heading of an open step, or the line of the call, folds it again.
-- `@src/a.ts#20-45` attaches only those lines, and `#20` one line. The message says which lines it carries and how long the file is. This also works for files too large to attach whole.
-- The palette has **Find in conversation**, for terminals that do not send Ctrl+Shift+F.
-- Terminals that support the Program Status Protocol (OSC 7501) show whether a session is idle, working, waiting for you, done or failed. Only the session name, the title of the page that waits, or the first line of an error is sent. Nothing is reported to a terminal that does not answer the query, or inside tmux and screen.
-- Terminals that support the Program Resume Protocol (OSC 7577) receive the command that reopens the session, so they can offer it after a restart. The interface removes `OSC7577_TOKEN` from its environment, so commands, MCP servers and extensions do not inherit it.
-- `clarook sessions --open` lists the sessions open now in any project: what each is doing, for how long, the estimated cost and the directory. `--json` prints the same for scripts.
-- Opening a session that is already open names the `clarook inspect` command that shows it read-only.
-- The page that asks how to use a new model says how many tokens the next request re-reads and what they cost.
-- `/diff` can show one turn at a time: `[` and `]` step through the turns that changed files, and `a` shows all turns. Edits made elsewhere between the turn's own changes are left out and marked.
-- `/diff` has a third page, **Branch**: everything changed since the last commit shared with the base branch, committed or not. Git runs only in a trusted repository.
-- Comment on lines in `/diff` with `c`, select several lines with `v`, and put all comments in the input with `s`. Nothing is sent until you send it.
-- `n` and `p` jump between files in `/diff`. Scrolling a diff of 5,000 lines no longer slows down with its length.
-- The line after a turn of 10 seconds or more says how many files and lines the turn changed; click it to open that turn in `/diff`.
-- New key actions `app.diff.*`. If your key bindings put another dialog action on `[ ] a n p c v x s`, Clarook reports the conflict at startup; choose another key for one of them.
-
-### Changed
-
-- The area below the input is two lines. What Clarook is doing is on the left, the readings on the right; readings that do not fit are left out. The model and the git branch are written once, in the top line, together with the working directory. `statusWidgets` still chooses the readings, and a list of your own is never shortened.
-- A tool call and its result share one line. `»` marks a running call; the same line then changes to `✓` or `✗` and gains the line count and the time. Results of calls that run at the same time appear under their own call.
-- The last answer of each turn is no longer folded when newer steps arrive. Only the steps before it fold, to one line each, with the figures aligned on the right.
-- Replies draw tables without a frame and code blocks without the fence lines. A wrapped line of code keeps its indentation.
-- Dialogs, lists and inspector pages follow one layout: the same left margin, one faint line above a panel, one cursor and one color for the selected row, one ellipsis, and the same words for the same keys. `/diff` has line numbers, the columns of the request list line up, and the colors in the legend of the timeline match its bars. The cache hit of each request is visible at every width, compaction requests included.
-- `/help` opens as a page at its first line, with the everyday commands first. The command menu uses the same order.
-- The session lists use the first message you sent as the title and show the last one next to it. Enter continues the session with its recorded settings; `Alt+S` opens the other choices.
-- Ctrl+C on the exit question exits.
-- Esc during a turn puts messages that were waiting back into the input, in order and in front of a draft. They used to stay paused until `/session inputs`. The text comes back as you typed it, also with `Alt+↑`: `@file` and templates are no longer expanded, so sending it again does not attach a file twice.
-- `clarook resume`, `continue`, `login`, `logout`, `install` and `remove` print the command to use and exit when at most one more word follows, instead of being sent to the model as a task. `clarook once -p "..."` still sends such a word.
-- A queued message is quoted in its receipt, such as `Queued for the next step: also check the tests`, and the input hint names the key that brings queued messages back.
-- `/model` marks models whose provider has no key. The session list shows local time. Leaving a saved session prints the command that continues it, such as `Continue it with: clarook -c`.
-- Restoring files says `will be deleted` for files that did not exist at that point.
-- `SYSTEM.md` and `--system-prompt` replace only the built-in role and rules. The instructions in `AGENTS.md` and `CLAUDE.md` used to be dropped with them; they are now sent, and memory too when it is on. `prompt.sections` applies to a replaced prompt as well: a list without `append` leaves out `APPEND_SYSTEM.md`. Set it to `env` to send your file alone.
-- After you select a route in `/session tree`, the screen shows only that route, and one line says how many messages are on other routes. Before, messages the model no longer sees stayed on screen.
-- An attached file takes one line in the conversation, with its path and length. Ctrl+O or a click shows it whole.
-- Notifications say how the turn ended and how long it took, such as `failed · 12s`, and name the project folder. So does the window title. When the terminal never reports focus, a turn longer than 30 seconds notifies you; before, nothing did.
-- `/help keys` lists every key by where it works, including the editor and scrolling keys.
-
-### Fixed
-
-- **Many large images no longer block a session.** When the images of a conversation add up to more than 25 MiB, the oldest are replaced by a note in the request; the session keeps them. When a provider rejects a request as too large, it is sent again with fewer images. Before, every later message failed, also after `/compact` or a restart.
-- A session that began with a `!` command was titled `(image)` in the session lists, and had no title in `clarook sessions --open`. The title is now the command, such as `!git status`.
-- When a provider answered with an error status and then stopped sending the text of that error, a request with an API key waited up to five minutes before it was retried. It now counts as stalled after the same time as any other reply.
-- In the inspector, an error while recording a request was listed twice and the cursor stuck on the first entry. Events replaced by a provider's own compaction are shown as covered, not as sent. An edited command, sub-agent report or extension message shows the size of the original, not `0 tok`.
-- `/goal`, `/loop` and `/btw` left out the amount when the price of the model was known only from startup. The line that reports a cache warm-up could use the price of the current model for a model with the same name from another provider.
-- A reply that arrived in full is kept when the connection then stalls or breaks. Before, the whole request was sent again up to three times, and the reply was lost if each attempt ended the same way.
-- An MCP sign-in is no longer lost when the authorization server takes longer than 15 seconds to renew it: the renewal finishes in the background and its token is kept. When the server has forgotten the registered client, the next sign-in registers a new one. A pasted callback address works without `http://`.
-- An unreadable reply from an MCP command server ends the call at once with an unknown outcome instead of waiting for the timeout. MCP tools without parameters are declared with an empty `properties`, which some model servers require.
-- `glob` and `grep` accept patterns that start with `./` and absolute patterns inside the search directory, and `glob` accepts `{a,b}`. Before, they answered that nothing matched.
-- `clarook once` writes a reply to a pipe or a file only when it is complete, so text from a broken attempt that was retried no longer mixes with the answer. On a terminal it still streams.
-- After a switch to another model, tool call IDs that the new provider would reject are shortened in the request. The session file keeps the original.
-- Three more ways providers report a full context window lead to compaction instead of a failed turn. `Retry-After` with decimals is respected. A reply that announces a tool call but contains none is retried.
-- Clicks on links and double clicks work in terminals that report mouse movement inside the pressed cell.
-- `@path` is attached when punctuation follows it, as in `see @src/a.ts, then` or `(@a.ts)`, and when it follows Chinese, Japanese or Korean text without a space. Before, the file was left out without a word. Completion opens in the same places.
-- Requests to a provider follow a redirect only within the same address. Before, a redirect to another host received the conversation, and with the Anthropic protocol the API key.
-- Opening a long session with folding turned off takes about half the time.
-- A damaged session file whose tool list or tool call cannot be read is reported when the session opens.
-- `--resume` with a relative path no longer copies the whole conversation into the terminal's scrollback when the session opens.
-- Approving a project's resources when Clarook starts puts its settings and theme in use at once, also when you resume a session. Before, a resumed session used neither until the next start, and a new session kept the old theme.
-- Approving a project whose `settings.json` names extension files no longer ends the start with `was not prepared`.
-- When you resume a session in a trusted folder, `--model`, `--effort` and the other options you give on the command line win over the project's settings, as the manual says.
-- A failed command shows the end of its output, where the error is, and its exit code. Before, only the first 20 lines were shown. A folded step says how many of its calls failed.
-- Notifications reach the outer terminal from inside tmux when `allow-passthrough` is on.
-- `grep` failed with `search returned a result without a file path` when a matching line contained a lone carriage return or the U+2028 separator.
-- `@src/a.ts:20` said nothing and attached nothing. It now says how to attach those lines.
-- After `/files` restored something, typing a command replaces the suggested note in the input instead of being added to it.
-- The review of a project's resources lists everything the folder can load once it is trusted: extensions named in its `settings.json`, extensions and packages when your own `extensionDiscovery` is `user` or `off`, and the `oauth` values of its MCP servers. Every value takes one line and shows control characters as escapes, so a file name cannot imitate another entry.
-- Line breaks in a tool call's arguments are indented, so they cannot look like another call. Descriptions of skills and templates and folder names in the header no longer pass control characters to the terminal.
-- `/tools` no longer counts tools that are not sent, and says why they are not.
-- Clarook runs git only in repositories that git itself accepts as yours (`safe.directory`). With `projectTrust: always`, a repository that another user of the machine had placed in a parent folder was accepted.
-- `clarook replay` no longer passes terminal control sequences from a session file's model names, errors and stop reasons to the terminal.
-- Text you type right after sending a message no longer lands behind the text you just sent, which Enter would then have sent again. It was most likely while a large `@image` was being prepared.
-- Where changes made by shell commands are not recorded, `/diff` and `/files` say so and why, and point to the working tree page.
-- After you saved a key in `/login`, closing the model list with Esc left the session without that key until a restart. The current model now uses it at once; when the current model has no key, the first model of that provider is selected.
-- An account without credit or quota (HTTP 402, or 429 with `insufficient_quota`) is reported as that, with adding credit or switching models as the next step, and is no longer retried.
-- Stopping a request with Esc during a retry wait is no longer shown as a failed request. The status line shows the wait instead of `Receiving reply` after a connection drops midway.
-- Retry lines show the provider's sentence instead of raw JSON, and the title of an HTML error page.
-- When a sub-agent's process was killed and the sub-agent was continued later, `/tasks` no longer counts the later run's requests and cost in the killed run.
-- `/login` → **Other provider** says the catalogue could not be downloaded, instead of claiming that every provider is already in the config.
-- Submitting a command while reading history returns to the end, where its answer appears.
-- The page that lists project extensions before the trust question continues with Enter and says so.
-- Output with thousands of unfinished terminal control sequences no longer freezes the interface; 50,000 characters took two seconds to display.
-- A sub-agent whose request failed but went on with a waiting message and finished is reported as finished, not failed.
-- **A write that fails halfway no longer destroys the file.** When the disk is full or a quota is reached, `write`, `edit` and `/files` put the earlier contents back, and say so when they cannot.
-- `clarook once` and `clarook rpc` attach images named with `@shot.png`, as the interface does, and say on stderr which files were not attached. Both used to drop them silently.
-- `clarook once` prints the reply of a provider that sends no partial text; it printed nothing.
-- When a command timed out or was stopped after its shell had already exited, Clarook sent `SIGKILL` to the shell's process group without checking it. The system may have given that number to another program by then. The signal is now sent only when a process seen at the shell's exit is still in the group.
-- An edit you save while `write` or `edit` is still storing the earlier contents is no longer overwritten; the call returns an error instead.
-- An exclusion in a package filter also applies when the package spells the path differently, such as `extensions//name.ts`.
-- Package filters work on single prompts, skills and themes of a package that declares whole directories, and a pattern ending in `**` matches everything below it.
-- Settings of the wrong type under `tools`, `facts` and `prompt` stop startup and name the file. `tools: "bash"` was ignored, and `facts.repeats: "off"` turned the fact on.
-- Pressing Enter after `@file` and a space sends the message instead of inserting the first file of the directory.
-- An MCP tool that asks for more input from the user returns an error instead of an empty success.
-- The manual was checked against the program statement by statement; the ones that were wrong or missing are corrected.
-- Code blocks in replies show hidden and direction-changing characters as code points, so the code you read is the code you copy.
-- **A session no longer gets stuck on content a server rejects.** Half an emoji left by truncation, NUL bytes in command output or tool arguments, text blocks with only whitespace, and damaged PNG files stayed in the history, so every later request failed too. The first two are replaced in the request, blank blocks are left out, and a damaged PNG is re-encoded or reported instead of sent.
-- Compaction no longer runs at every step when the system prompt, tools and recent history alone exceed the threshold. It waits until the history has grown by 10% of the threshold and says why once.
-- Searching a directory that Clarook cannot enter ended the whole process; it is now a tool error. One unreadable subdirectory no longer empties `@` completion or fails `grep`: the results that were found are returned with the paths that were not read.
-- **An MCP sign-in is no longer lost by accident.** An outage of the token endpoint, two Clarook processes refreshing at once, or a call cancelled during a refresh deleted the stored sign-in. Now only an explicit `invalid_grant` does, processes take turns, and a refresh finishes even when the call that started it is cancelled.
-- MCP servers recover without `/reload`: a server that was down at startup or whose process exited is tried again at the start of a run, at most every 30 seconds to 5 minutes, and a restarted HTTP server gets a new session instead of a timeout on every call.
-- An MCP call fails right away when the connection closes before the answer, and connecting to a server that answers errors without an id no longer takes 10 extra seconds. Empty events in a response stream are skipped, and an older tool list can no longer replace a newer one.
-- MCP sign-in sends the configured `headers` to the server's own address, for servers behind a gateway, and accepts the `{tenantid}` issuer of Microsoft Entra.
-- `grep` and `glob` ignore your ripgrep configuration file, which could hide files or rewrite matches. `glob` reports a missing directory instead of `(no matches)`.
-- Parallel tool calls that share one `index` in a Chat Completions stream are kept apart instead of being joined into one broken call.
-- Stop reasons in capital letters no longer fail a finished answer, and a `timeout_error` in the middle of an Anthropic stream is retried.
-- An empty model catalogue from models.dev no longer replaces the saved one, which had reset context windows to the assumed 65,536 tokens.
-- A bash command longer than the system allows reports its size and what to do instead of `spawn E2BIG`.
-- `clarook once` starts each answer on its own line when the model speaks before and after a tool call.
-- A bare URL ends where Chinese, Japanese or Korean punctuation begins, or text that directly follows the host, so the link opens the right address.
-- Pasting a screenshot works in WSL when the image is a bitmap, when it is only on the Windows clipboard, or when `xclip` is missing. An empty Wayland clipboard is no longer an error, and pasting the path of a `.bmp` file attaches it.
-- The `write` preview and `/diff` no longer count one line too many for a trailing newline or a previously empty file. File contents show invisible characters as code points, as command lines already did.
-- Moving the mouse after using the wheel no longer scrolls in rxvt-unicode.
-- `/diff` no longer shows a blank line after each changed line of a file with Windows line endings.
-- `/diff` and the `edit` and `write` previews mark only the lines that changed when the changes in a file are more than 400 lines apart. Everything between them used to be shown as removed and added again.
-- Ctrl+C while `--worktree` creates a worktree no longer leaves a half-made folder and a registration that git refuses to remove.
-- When a check after an edit fails with long output, the model is told again where the full output is saved.
-- `/diff` says so when the bytes that changed are not UTF-8 text, instead of naming the line ending.
-- A sub-agent that ends without writing anything reports `No final reply was produced.` Before, with `scope: fork` or when resumed, it could hand an older answer to the main conversation as its result.
-- A restore that deleted a file keeps its permissions when you undo it, such as the execute bit of a script.
-- Text typed while Clarook starts is kept. Before, the first half second was lost.
-- `Continue it with` on exit names the session file when `clarook -c` would open another session.
-- With Claude models, thinking blocks without a signature are not sent back, and tool call IDs that repeat within a conversation are renamed in the request. Both made the server reject every later request.
-
-### Security
-
-- `/files` restores only files recorded with a fixed full path. Before, a prepared session file could make a confirmed restore write outside the project. Files outside the project are listed first with their full path, and the cursor then starts on Cancel.
-- A session file with a damaged event is refused with the line that is wrong. Before, it could close the interface or end the start without a message.
-- Names, paths and links that come from session files, packages and servers can no longer send control sequences to the terminal, in the window title, in command-line output or as hidden links. Links and images that an extension writes as raw control sequences are shown as text.
-
-## [0.2.0] - 2026-12-26
+## [0.2.0] - 2027-01-01
 
 ### Highlights
 
 - **See every request.** The inspector shows whether each request kept the previous one's prefix, and `/inspect timeline` shows where a turn's time and money went.
 - **See and swap the parts.** `/pipeline` draws the session as eight stages with live readings and lets you change the choice at each stage.
-- **Review and undo file changes.** `/diff` shows what changed, `/files` restores files to before any message.
+- **Review and undo file changes.** `/diff` shows what changed in each turn, in the working tree and on the branch, and lets you comment on lines. `/files` restores files to before any message.
 - **Get an independent review.** `/review` checks your working tree on request; the `review` setting checks each turn that changed files.
 - **Keep working toward a goal.** `/goal` continues until a condition holds, `/loop` repeats a prompt on an interval, and `/btw` answers a side question without changing the conversation.
 - **Control cost.** The status bar shows the estimated cost, `maxCost` caps it, and `/inspect usage` names the tool definitions you pay for but never use.
+- **Watch several sessions.** `clarook inspect` follows a running session from a second terminal, `clarook sessions --open` lists what each open session is doing, and terminals that support it show the state in their tabs.
 - **Run sub-agents in the background.** The conversation continues while they work; `/tasks` shows and stops them.
+- **Write to a running sub-agent.** Open it in `/tasks` and type; it reads the message before its next request.
 - **Use MCP servers without filling the context.** Scripts call MCP tools in code mode, OAuth sign-in works, and `clarook mcp` manages servers from the shell.
 - **Use more models.** `/login` offers about 300 providers from the models.dev catalogue, and `clarook llama` manages a llama.cpp router.
 - **Extend it.** Extensions can add commands, tools, providers and interface parts; packages bundle them, and a TypeScript SDK and `clarook rpc` embed a session in other programs.
@@ -183,6 +36,9 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 - A project's `.mcp.json` loads when you trust the folder. Open the folder once and choose **Trust and remember**, or pass `--trust`. One-shot runs skip the servers of an untrusted folder and say so on stderr.
 - New sessions are saved in `~/.clarook/sessions/<project>/`. Sessions in `./sessions/` are not moved. Set `"sessionsDir": "sessions"` to keep using that folder, or move the files.
 - The command palette is on Ctrl+P (was Ctrl+K) and the context workbench on Alt+E (was Ctrl+E). On Windows and in WSL a follow-up is queued with Ctrl+Q (was Alt+Enter). To get the old keys back, see [Rebind keys](manual/terminal.md#rebind-keys).
+- The first time you open a session written by 0.1.4, Clarook asks you to review its settings and to choose its directory.
+- Esc during a turn puts waiting messages back into the input instead of leaving them paused, and Ctrl+C on the exit question exits.
+- `clarook resume`, `continue`, `login`, `logout`, `install` and `remove` print the command to use and exit when at most one more word follows, instead of being sent to the model as a task. `clarook once -p "..."` still sends such a word.
 - `/session fork` is replaced by `/session tree`, `/session extract` and `/session duplicate`.
 - `clarook once` exits with 2 instead of 1 for an invalid config, a missing key or an unknown model, and with 1 instead of 0 when the reply was cut at the output limit. An unknown option such as `-x` is an error; put text that starts with `-` after `--`.
 - `clarook` with redirected input or output runs one turn and exits. Use `clarook tui` to force the interface.
@@ -196,14 +52,22 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 **Requests, context and cost**
 
 - `/inspect timeline` shows one turn on a time axis: model requests, tools, retries, compactions, side questions and sub-agents, with duration and cost. `[` and `]` change the turn, `+` and `-` zoom. HTML exports contain the same chart.
+- `/inspect` opens on pages you can turn: `Tab` moves between requests, events, compactions, the timeline, composition and the overview pages, and each page updates while a turn runs. `t` on a request opens it on the timeline, and `Enter` on a timeline row opens that request.
+- Each row of the request list has a bar for that request's input, drawn against the largest of the session: solid came from the cache, light was read again.
+- `clarook inspect` opens the inspector in a second terminal and follows a running session, or shows a closed one. It is read-only and updates after each reply, sub-agents included.
 - The request inspector shows a prefix and cache label for each request (`prefix changed at message 2 (context edit) · cache 3%`), a summary of what changed since the last one, and the layout of the request body.
-- `/inspect usage` splits usage by session, lists tools and skills that were declared but never called with the setting that removes each, and lists large cache misses.
+- `/inspect usage` splits usage by session, lists tools and skills that were declared but never called with the setting that removes each, the tool results that added the most, and large cache misses.
+- `/inspect usage-all` and `clarook sessions usage` add up all saved sessions: a calendar of tokens per day, then requests, tokens, cached share and cost by model and by project. Requests copied into forks and sub-agents count once. A cost that leaves something out starts with `≥`.
 - The status bar shows the estimated session cost, including sub-agents, and why the cache hit rate fell. Leaving the interface prints a one-line total.
+- The context figure in the status bar has a bar with a mark where automatic compaction starts. A compaction's card draws the replaced history and the summary at the same scale.
+- A turn of 10 seconds or more ends with one line: duration, clock time, requests, estimated cost and the files it changed. Click it to open that turn in `/diff`. The status line shows how long the running tool has been running.
 - `maxCost` (`--max-cost USD`) stops the session at an estimated cost, sub-agents included. It needs a model with a known price.
 - A line above the input warns when the prompt cache has probably expired and what the next request will re-read. A line under a request reports a cache miss. The first needs `promptCache` on the model.
 - `cacheRetention` (`short` or `long`) asks the provider to keep the prompt cache longer. `cacheWarming` (`streaming` or `idle`, off by default) refreshes the cache before it expires when that is estimated to save money. See [Models](manual/models.md).
 - `e` in the context workbench edits the selected message.
 - `/pipeline` shows the stages Input, Instructions, Context, Compaction, Request, Model, Tools and Loop. Enter on a stage lists the alternatives. The `parts` setting (`--part SLOT=NAME`) picks between several extensions that supply the same part.
+- `/pipeline` and `/compact` show about how many tokens compacting now would replace, or why nothing can be compacted.
+- You can switch models while a turn is running. The request already sent finishes with the old model and the next one uses the new model; a switch during a retry wait ends the wait. The page that asks how to use a new model says how many tokens the next request re-reads and what they cost.
 
 **Compaction**
 
@@ -214,8 +78,10 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 **Work and review**
 
-- `/diff` shows the files changed by `write` and `edit` in this session. Tab opens the git working tree; git runs only in a trusted repository.
-- `/files` restores files to before any message and can undo the last restore. `/session tree` can restore files with a route. Changes made by shell commands, sub-agents or you are not covered. `fileHistory` (`--file-history false`) turns the saved copies off.
+- `/diff` shows the files changed in this session, turn by turn with `[` and `]`. Tab opens the git working tree and then **Branch**: everything since the last commit shared with the base branch. Git runs only in a trusted repository.
+- Comment on lines in `/diff` with `c`, select several with `v`, and put all comments in the input with `s`. Nothing is sent until you send it. `n` and `p` jump between files.
+- In a trusted git repository, files that change while the model runs a shell command are listed in `/diff` as `changed while bash ran` and can be restored with `/files`. For this, `git status` runs before and after each shell command. Ignored files, files a git filter rewrites and very large changes are not recorded, and `/diff` says so.
+- `/files` restores files to before any message and can undo the last restore. Files outside the project are listed first with their full path, and the cursor then starts on Cancel. `/session tree` can restore files with a route. Changes made by you or by programs outside the session are not covered. `fileHistory` (`--file-history false`) turns the saved copies off.
 - `/review` asks a fresh reviewer to find defects in uncommitted changes. `/review base REF` covers everything since a branch point, `-- PATH` limits it to paths, and `REVIEW.md` files give it rules.
 - `review` (`--review changes`, off by default) has a fresh reviewer check each turn that changed files and send objections back to the agent once. `reviewModel` (`--review-model`) picks its model.
 - `/goal CONDITION` starts rounds until the model finds that the condition holds. It pauses on Esc, on errors and after three rounds without progress. `/goal clear` ends it.
@@ -227,6 +93,9 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 **Sub-agents**
 
 - The model can start tasks in the background, wait for them, check them and cancel them. `/tasks` shows results, logs and cost; `l` opens the log, `x` stops one run and Shift+S stops all.
+- You can write to a running sub-agent: open it in `/tasks` and type in the row at the bottom. The message is delivered before its next request and quoted in the result the main conversation receives.
+- A sub-agent in `/tasks` opens on its outcome: state, time, requests, cost, failure reason and result, or what it is doing now.
+- On Linux and macOS, processes that a command leaves running are counted in the status line and listed in `/tasks`, where `x` stops the whole process group. On exit Clarook prints one line for each, with the command to stop it.
 - `subagents.completion` (`--subagent-completion`) chooses whether a finished background task starts a reply (`continue`, default) or waits for you (`notify`). `subagents.maxConcurrent` (`--subagent-max-concurrent`) limits parallel tasks to 20 by default.
 - `--subagent-max-steps` and `--subagent-depth` set the step and nesting limits, which are also in `/settings`. See [Sub-agents](manual/subagents.md).
 
@@ -239,6 +108,8 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 - `/mcp` shows servers, their state and tools. `/mcp login SERVER` and `clarook mcp login SERVER` sign in with OAuth.
 - `clarook mcp add`, `remove` and `list` manage servers from the shell. `list` exits with 1 when a server fails.
 - The model can list and read the resources of MCP servers.
+- An MCP server can ask you for input during a tool call. A form names the server and what it wants to know; you submit, decline or cancel. Answers go to that server only and are not saved in the session. `once`, RPC and the SDK do not offer this to servers.
+- The progress an MCP server reports is shown while its tool runs, such as `34/120 · Fetching page 34`.
 
 **Models and providers**
 
@@ -256,7 +127,8 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 **Tools**
 
-- `read` returns images to the model, and `@image.png` in a message attaches the image. Large images are scaled down, BMP is converted and rotated photos are turned upright.
+- `read` returns images to the model, and `@image.png` in a message attaches the image, also in `clarook once` and `clarook rpc`. Large images are scaled down, BMP is converted and rotated photos are turned upright.
+- `@src/a.ts#20-45` attaches only those lines, and `#20` one line. This also works for files too large to attach whole.
 - `bash` shows its output while it runs.
 - `searchTools` offers `grep` and `glob`. `powershell` offers a PowerShell tool on Windows; `CLAROOK_POWERSHELL` names the executable.
 - `--disable-tools a,b` leaves built-in tools out of one run.
@@ -264,9 +136,10 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 **Instructions, skills and templates**
 
-- `SYSTEM.md` and `APPEND_SYSTEM.md` in `~/.clarook` or a trusted project's `.clarook` replace or extend the system prompt.
+- `SYSTEM.md` and `APPEND_SYSTEM.md` in `~/.clarook` or a trusted project's `.clarook` replace or extend the system prompt. `SYSTEM.md` replaces only the built-in role and rules; your `AGENTS.md` and `CLAUDE.md` are still sent. Set `prompt.sections` to `env` to send your file alone.
 - A trusted project can carry `.clarook/settings.json`, which overrides your `defaults`, and `.clarook/themes/`.
 - `projectTrust` (`--project-trust ask|always|never`), `--trust` and `--no-trust` decide whether a folder's extensions, packages, settings, prompts, themes and MCP servers load.
+- `/trust` reviews the project resources of the current folder and trusts it without leaving the session. The review lists everything the folder can load.
 - Skills are also read from `~/.agents/skills`, the project's `.clarook/skills` and `.agents/skills` in parent folders up to the repository root. Nested skill folders are found, and ignore files in a skills folder are respected.
 - Clarook reads `~/.claude/CLAUDE.md` and Claude Code commands. `prompt.claudeInstructions` and `prompt.claudeCommands` (`--no-claude-instructions`, `--no-claude-commands`) turn them off.
 - `AGENTS.override.md` replaces the other instruction files of its folder. `AGENTS.MD` and `CLAUDE.MD` are read too.
@@ -277,8 +150,11 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 - `/session tree` (or Esc twice on an empty input) browses all routes of a session, switches between them, labels them and can summarize the route you leave. `doubleEscape: none` turns the key off.
 - `/session extract` copies one route to a new file and `/session duplicate` the whole tree.
+- **Edit and resend** in `/session tree` goes back to just before one of your messages and puts its text and images into the input. The earlier route stays in the tree.
 - The resume list searches the full text, including quoted phrases and `re:` patterns. Ctrl+N shows named sessions, Ctrl+W filters by folder, Ctrl+O changes the order, Alt+R renames and Ctrl+D deletes.
 - `-c` and `-r` are short for `--continue` and `--resume`. `--resume` without a file opens the list, and it also accepts the start of a file name or a session ID. `--name` and `/session name` name a session.
+- `clarook sessions --open` lists the sessions open now in any project: what each is doing, for how long, the estimated cost and the directory. `--json` prints the same for scripts. Opening a session that is already open names the command that shows it read-only.
+- Alt+R, or **Search earlier inputs** in the palette, searches what you typed in this folder in this and earlier sessions.
 - `/session export` and `clarook sessions export` write a standalone HTML page. `/session share` uploads it as a secret GitHub gist after asking.
 - `/session directory` moves a session to another folder. `clarook sessions` has matching `name`, `directory`, `extract` and `duplicate` commands.
 - `sessionSync` (`--session-sync full|turn|off`) sets how often the session file is forced to disk.
@@ -291,6 +167,9 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 - Images are drawn in terminals with the Kitty or iTerm2 protocol. `inlineImages` and `imageWidthCells` control this.
 - Mermaid blocks are drawn as text diagrams (`mermaid`: `streaming`, `final` or `off`). Code blocks are colored by language.
 - `keybindings` in the config rebinds keys. `/help keys` lists the current ones.
+- The mouse works on more than links in fullscreen mode: a click opens or folds a step, opens one shortened result, or moves the cursor in the input.
+- The palette has **Find in conversation**, for terminals that do not send Ctrl+Shift+F.
+- Terminals that support the Program Status Protocol (OSC 7501) show whether a session is idle, working, waiting for you, done or failed. Terminals that support the Program Resume Protocol (OSC 7577) receive the command that reopens the session. Nothing is reported to a terminal that does not answer the query, or inside tmux and screen.
 - New keys: Ctrl+G opens the draft in `externalEditor` (`--external-editor`, otherwise `VISUAL` or `EDITOR`), Ctrl+L picks the model, Alt+T changes the effort, Ctrl+X copies the last reply, Alt+Up takes queued messages back (Alt+Q on Windows and in WSL) and Ctrl+Z suspends to the shell (not on Windows).
 - `steeringMode` and `followUpMode` (`--steering-mode`, `--follow-up-mode`) deliver queued messages one at a time (default) or all together.
 - Tab completes the arguments of commands such as `/model`, `/session` and `/set`.
@@ -337,8 +216,10 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 **Reliability and speed**
 
 - Temporary provider errors are retried three times with waits of 2 to 60 seconds (was two retries of up to 8 seconds). A stream that breaks in the middle is retried too.
+- An account without credit or quota is reported as that and is no longer retried. Retry lines show the provider's sentence instead of raw JSON.
 - MCP servers connect in the background while the session starts. A failed server no longer stops the session unless it is `required`.
 - The interface and `--help` start faster, and a 10,000-event session opens in about 0.3 seconds instead of 3.4.
+- Long sessions stay fast: at 3,000 steps the work between two requests hardly grows with the length of the session, and a resumed session draws only what is on screen.
 - Session files are forced to disk at the end of a turn and once a second. After a power loss the last second can be missing; `sessionSync: full` restores the old behavior.
 - Request recordings are compressed and much smaller.
 
@@ -347,6 +228,14 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 - Ctrl+C clears a draft before it asks to exit. Ctrl+K deletes to the end of the line and Ctrl+E moves there. Undo is Ctrl+Z on Windows and Alt+Z in WSL.
 - The built-in model list is up to date and includes Claude Opus 5.6 and Claude Sonnet 5.6.
 - `/settings` groups settings by everyday use, and typing in `/model` filters the list.
+- The area below the input is two lines: what Clarook is doing on the left, the readings on the right. The model, the git branch and the directory are in the top line.
+- A tool call and its result share one line. `»` marks a running call; the same line then changes to `✓` or `✗` with the line count and the time. Earlier steps of a turn fold to one line each; its last answer does not.
+- Dialogs, lists and inspector pages follow one layout, with the same words for the same keys. `/help` opens as a page with the everyday commands first, and `/help keys` lists every key by where it works.
+- The session lists use the first message you sent as the title and show the last one next to it. Enter continues the session with its recorded settings; `Alt+S` opens the other choices.
+- A queued message is quoted in its receipt, and the input hint names the key that brings queued messages back.
+- `/model` marks models whose provider has no key. Leaving a saved session prints the command that continues it.
+- An attached file takes one line in the conversation, with its path and length. A failed command shows the end of its output and its exit code.
+- Notifications say how the turn ended and how long it took, and name the project folder. They also work inside tmux when `allow-passthrough` is on. When the terminal never reports focus, a turn longer than 30 seconds notifies you.
 - After an `edit`, the transcript shows the applied change with line numbers.
 - `@` completion puts the closest file name first.
 - Terminals that do not report 24-bit color get the nearest of 256 colors.
@@ -369,36 +258,56 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Fixed
 
+- A sub-agent that ends without writing anything reports `No final reply was produced.` Before, a resumed one could hand an older answer to the main conversation as its result.
+- With Claude models, thinking blocks without a signature are not sent back, and tool call IDs that repeat within a conversation are renamed in the request. Both made the server reject every later request.
 - Context overflow errors from many more providers and local servers now compact and resend instead of ending the turn.
 - Chat Completions: streams that end with `[DONE]` finish without waiting for the connection to close, a missing `finish_reason` is accepted, tool calls with empty arguments run, and invalid token counts are ignored.
 - A provider that sends an error status and then stalls no longer hangs the request.
+- A reply that arrived in full is kept when the connection then stalls or breaks, instead of being requested and paid for again.
+- After a switch to another model, tool call IDs that the new provider would reject are shortened in the request.
+- Parallel tool calls that share one `index` in a Chat Completions stream are kept apart. Stop reasons in capital letters no longer fail a finished answer. A reply that announces a tool call but contains none is retried.
+- **Many large images no longer block a session.** When the images of a conversation add up to more than 25 MiB, the oldest are replaced by a note in the request; the session keeps them. When a provider rejects a request as too large, it is sent again with fewer images. Before, every later message failed, also after `/compact` or a restart.
+- **A session no longer gets stuck on content a server rejects**, such as half an emoji left by truncation, NUL bytes, blank text blocks and damaged PNG files.
 - Usage reported by failed or cancelled requests is counted, and costs use the catalogue price when the config has none.
 - Thinking from another model, or signed under changed tool definitions, is no longer sent back to a provider that would reject it.
 - Compaction no longer applies a summary when the context was edited while it was being written, and says why when it changes nothing.
+- Compaction no longer runs at every step when the system prompt, tools and recent history alone exceed the threshold.
 - `edit` handles files that mix CRLF and LF. `read` lists folders that contain dangling links.
+- **A write that fails halfway no longer destroys the file.** When the disk is full or a quota is reached, the earlier contents are put back, and you are told when they cannot be.
+- `glob` and `grep` accept patterns that start with `./`, `{a,b}`, and absolute patterns inside the search directory. They ignore your ripgrep configuration file, and a directory that cannot be read is an error instead of ending the process.
 - `bash` reports a missing working directory, the signal that ended a command, and a full temporary directory in plain words.
+- A command longer than the system allows reports its size and what to do. After a command's shell has exited, `SIGKILL` is sent only to processes that were seen in its group.
 - On Windows, Clarook finds Git Bash through `git` on `PATH` and never picks the WSL launcher.
 - MCP servers that fail to start report their exit code and last error line, and a server that exits early no longer ends a one-shot run. Tool list changes during a refresh are no longer lost. A server that prints something that is not a valid message no longer ends Clarook.
 - An MCP tool with parameter names that a provider rejects no longer makes every request fail.
 - `@` file completion works without an extra search program, and Enter on a completed path no longer sends the message.
+- `@path` is attached when punctuation follows it and when it follows Chinese, Japanese or Korean text without a space. Before, the file was left out without a word.
 - Copying works for text and images on the Linux clipboard, according to what the clipboard offers.
+- Pasting a screenshot works in WSL when the image is a bitmap, when it is only on the Windows clipboard, or when `xclip` is missing.
 - Cursor keys keep the screen column in lines with Chinese or emoji, and editing or pasting very long text is fast.
 - Changing the window width while reading earlier messages keeps your place in fullscreen mode, and leaving it prints the whole conversation.
 - Markdown tables follow their column alignment, and HTML comments are hidden.
+- A bare URL ends where Chinese, Japanese or Korean punctuation begins. Output with thousands of unfinished control sequences no longer freezes the interface.
 - Model search ranks by the best match, so `opus55` finds Opus first.
 - Interrupted or stopped turns keep queued messages paused until you continue.
 - One unreadable line no longer hides a session from the list, and `sessions prune --keep` rejects invalid counts before deleting anything.
+- A session that began with a `!` command is titled by that command instead of `(image)`.
+- `clarook once` writes a reply to a pipe or a file only when it is complete, starts each answer on its own line, and prints replies of providers that send no partial text.
 - A failing extension is named in the error.
 - Key hints show the keys you bound.
 
 ### Security
 
+- A session file with a damaged event is refused with the line that is wrong.
 - Clarook no longer runs `git` when a session starts, because a repository's own configuration can make git run a program.
+- Later, git runs only in trusted repositories that git itself accepts as yours (`safe.directory`).
 - Instruction files, skills, templates and commands that link outside their project are not read, and `remember` does not write through such links.
 - Resuming a session file no longer loads extensions, compaction modules or prompt files named in it.
 - `grep` and `glob` no longer treat file names that start with `--` as options, which could run a program.
 - API keys and MCP credentials that appear in error messages are masked before they reach the screen, the model or the session file.
-- Text from models, tools, servers and project files can no longer send control sequences to the terminal, for example to write the clipboard.
+- Requests to a provider follow a redirect only within the same address. Before, a redirect to another host received the conversation, and with the Anthropic protocol the API key.
+- Code blocks, file previews and the review of a project's resources show hidden and direction-changing characters as code points.
+- Text from models, tools, servers, session files and project files can no longer send control sequences to the terminal, for example to write the clipboard. Links and images that an extension writes as raw control sequences are shown as text.
 - MCP sign-in is refused when the server's metadata names another service. Remote MCP redirects are followed only within the same address or from http to https on the same host.
 - An MCP server can no longer exhaust memory with an endless line of error output, and saved MCP images and audio cannot be written outside the session folder.
 - The data folder is created readable by your user only. For an existing one, run `chmod 700 ~/.clarook`.
