@@ -18,6 +18,31 @@ The status bar shows a rough cost such as `≈$0.012` when every returned reques
 
 `maxCost` caps the estimated cost of the whole session in US dollars, for example `--max-cost 0.50`; unset means no cap. It includes what was spent before a resume and sub-agent sessions run since the session was opened, each counting its own requests only. The status bar's `cost` reading and the **By session** total show the same number. A request that failed or was interrupted counts as zero. When a request came back without usage, the cap uses the known subtotal and the run continues. Spending cannot be estimated when a request came back without usage and no request in that same session has reported usage (the main session and each child session are judged on their own, since a child can use another provider), or when a request went to a model without a price; the turn then stops after that step with `cost limit … cannot be checked`, and the next turn is refused before any request; unset `maxCost` for such a provider or give the model a price. The cap is checked after each step, so a session can exceed it by the cost of the step that crosses it. The turn then stops with `cost limit $0.50 reached (estimated $0.52)`, recorded like a step-limit stop. A new turn at or over the cap is refused before any request; raise `maxCost` with `--max-cost`, or save a higher value in `/settings` and restart. The refused message stays in the conversation and is sent together with your next one. The cap needs a price for the model: with `maxCost` set and no price, sending is refused; for a virtual model the price is that of the model it routes to. At the cap, idle cache warming stops as well. It is read at startup, like `maxSteps`.
 
+## Other settings
+
+These keys go in `defaults` and are in `/settings` too. The other pages describe the rest.
+
+| Key | Default | What it does |
+|---|---|---|
+| `compactionTrigger` | `threshold` | When compaction runs: `threshold` automatically, `manual` only on `/compact`, `remind` never automatically, with a note in the status line. An overflow still compacts once. |
+| `compactionPrompt` | `checkpoint` | Summary instructions: `checkpoint`, `codex`, `zcode`, `opencode`, `clarook-detailed`, `minimal`, or a Markdown file. |
+| `compactionMaxTokens` | `0` | Output limit for summary requests. `0` uses the provider's setting. |
+| `compactionAcceptance` | `complete` | When a finished summary replaces the older context: `complete` always, `smaller` only if the context shrinks, `reduced` only if the summary is also more than 10% smaller than what it replaces. |
+| `planReminder` | `0` | Repeats the plan to the model after this many steps without an update. `0` is off. |
+| `facts.repeats` | on | A tool result notes that the same call failed earlier. |
+| `facts.slow` | on | A tool result notes a call far slower than the session's median. |
+| `facts.date` | on | One line tells the model when the date has changed. |
+| `toolPrompts` | `explain` | How much of each tool description the model sees: `brief`, `explain` or `rules`. |
+| `mcpReconnect` | none | MCP servers to reconnect when you switch sessions. Other healthy connections are kept. |
+| `prompt.instructionsAs` | `system` | Where project instructions go: `system`, or `user` for the first user message. |
+| `prompt.skills.load` | `read` | How the model loads a skill: with `read`, or with a `skill` tool (`tool`). |
+| `prompt.skills.sources` | all on | Skill directories to search: `user-clarook`, `user-agents`, `user-claude`, `project-clarook`, `project-agents`, `project-claude`, each `on` or `off`. |
+| `results` | per tool | How much of a tool result the conversation shows: `count`, `head`, `tail` or `all`, for example `{ "bash": "tail" }`. |
+| `foldLines` | `5` | Lines a folded result keeps. |
+| `statusStyle` | `rail` | Layout of the status bar: `rail`, `capsules`, `tiles` or `classic`. |
+| `saveInputs` | on | Saves drafts and queued input on this machine. Restored input waits for you. |
+| `checkUpdates` | on | Looks for a newer release at startup. Nothing is installed. |
+
 ## Pipeline view
 
 `/pipeline` draws the session as eight stages in the order a message passes through them: Input, Instructions (prepared once per session), then the loop of Context, Compaction, Request, Model, Tools and Loop, which returns to Context until the model stops calling tools. The Agent setup home screen opens the same view under **Pipeline view**. Each box shows its current choice and a live reading, such as context size or the steps of the last turn. The Compaction box also says what compacting now would replace, for example `≈38k tok compactable`, or `nothing to compact`; [Compaction](context.md) explains the number. Arrow keys move between stages; Enter lists a stage's alternatives; Tab switches between this session and saved defaults; Esc goes back.

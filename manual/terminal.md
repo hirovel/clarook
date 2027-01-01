@@ -52,6 +52,8 @@ A Mermaid code block in a reply is drawn as a diagram made of box-drawing charac
 
 A code block whose fence names a language Clarook knows is colored with the theme's roles: keywords in `accent`, strings in `success`, numbers in `notice`, comments in `subtle`. A block without a language, or in a language Clarook does not know, keeps one color. With `NO_COLOR` nothing is colored. Hidden characters and characters that change the display order are written as code points in code blocks, for example `\u202e`, because code is copied and run. Other reply text is shown as it is.
 
+`/copy` copies the last reply, or one of its code blocks, to the clipboard. With code blocks in the reply it asks which one; `/copy 2` takes the second directly.
+
 In a terminal that supports hyperlinks, a link in a reply can be clicked when its target is a web address, a mail address, a `file:` URL or a file that exists under the session directory. A `:12` or `#L12` line suffix is ignored when looking for the file. Other targets are printed after the link text.
 
 ## Show images in the terminal

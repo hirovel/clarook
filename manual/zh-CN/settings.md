@@ -18,6 +18,31 @@
 
 `maxCost` 给整个会话的估算花费设上限，单位美元，例如 `--max-cost 0.50`；不设置就没有上限。它包含恢复之前花掉的部分，以及打开会话后跑过的子任务，子任务各只算自己的请求。状态栏的 `cost` 读数与 **By session** 的合计是同一个数。失败或被打断的请求按零计。有请求返回了却没带用量时，按已知小计计算，运行继续。有请求返回了却没带用量、并且同一个会话里没有一个请求报过用量（主会话与每个子会话各自判断，子会话可以用别的供应商），或有请求发给了没有价格的模型，就估算不出花费：这一轮在那一步之后停下，理由是 `cost limit … cannot be checked`，下一轮在任何请求之前被拒绝；对这样的供应商不要设 `maxCost`，或者给模型填上价格。上限在每一步结束后检查，所以越过上限的那一步会花完，会话可能超出这一步的花费。随后这一轮停下，理由是 `cost limit $0.50 reached (estimated $0.52)`，和步数上限一样记录。已经到达或超过上限时，新一轮在任何请求之前被拒绝；用 `--max-cost` 调高，或在 `/settings` 保存更高的值后重启。被拒的那条消息留在对话里，随你的下一条一起发出。上限需要模型有价格：设了 `maxCost` 而模型没有价格时，拒绝发送；虚拟模型按它路由到的模型查价。到达上限后，空闲时的缓存保活也停止。它和 `maxSteps` 一样在启动时读取。
 
+## 其他设置
+
+这些键写在 `defaults` 里，`/settings` 里也能改。其余的设置见各页。
+
+| 键 | 缺省 | 作用 |
+|---|---|---|
+| `compactionTrigger` | `threshold` | 什么时候压缩：`threshold` 到阈值自动压缩；`manual` 只在 `/compact` 时压缩；`remind` 不自动压缩，只在状态栏提醒。超出窗口时仍会压缩一次。 |
+| `compactionPrompt` | `checkpoint` | 摘要的写法：`checkpoint`、`codex`、`zcode`、`opencode`、`clarook-detailed`、`minimal`，或一个 Markdown 文件。 |
+| `compactionMaxTokens` | `0` | 摘要请求的输出上限。`0` 沿用供应商的设置。 |
+| `compactionAcceptance` | `complete` | 写完的摘要什么时候替换旧上下文：`complete` 总是替换；`smaller` 只在上下文变小时；`reduced` 还要求摘要比被替换的部分小 10% 以上。 |
+| `planReminder` | `0` | 计划多少步没有更新就向模型重述一遍。`0` 关闭。 |
+| `facts.repeats` | 开 | 工具结果里注明同样的调用先前失败过。 |
+| `facts.slow` | 开 | 工具结果里注明这次调用比会话的中位数慢很多。 |
+| `facts.date` | 开 | 日期变了时用一行告诉模型。 |
+| `toolPrompts` | `explain` | 模型看到多少工具说明：`brief`、`explain` 或 `rules`。 |
+| `mcpReconnect` | 无 | 切换会话时要重连的 MCP 服务器。其他正常的连接保留。 |
+| `prompt.instructionsAs` | `system` | 项目指令放在哪里：`system` 是系统提示词，`user` 是第一条用户消息。 |
+| `prompt.skills.load` | `read` | 模型怎样载入技能：`read` 用读文件的工具，`tool` 用单独的 `skill` 工具。 |
+| `prompt.skills.sources` | 全开 | 搜索哪些技能目录：`user-clarook`、`user-agents`、`user-claude`、`project-clarook`、`project-agents`、`project-claude`，各自 `on` 或 `off`。 |
+| `results` | 按工具 | 对话里显示多少工具结果：`count`、`head`、`tail` 或 `all`，例如 `{ "bash": "tail" }`。 |
+| `foldLines` | `5` | 折起的结果保留几行。 |
+| `statusStyle` | `rail` | 状态栏的样式：`rail`、`capsules`、`tiles` 或 `classic`。 |
+| `saveInputs` | 开 | 把草稿和排队的输入存在本机。恢复后等你处理，不自动发送。 |
+| `checkUpdates` | 开 | 启动时查有没有新版本。不会自动安装。 |
+
 ## 管线图
 
 `/pipeline` 按一条消息实际经过的顺序画出会话的八站：输入、指令（每个会话准备一次），然后是循环的上下文、压缩、请求、模型、工具、循环；模型不再调用工具之前，循环站回到上下文。Agent setup 首页的 **Pipeline view** 打开同一个视图。每个框显示当前选择和一项实时读数，例如上下文大小、上一轮的步数。压缩框还写出现在压缩会换掉多少，例如 `≈38k tok compactable`，没有可压的就写 `nothing to compact`；数字的含义见[上下文](context.md)。方向键在站间移动，Enter 列出这一站的可选项，Tab 在本会话与已保存默认值之间切换，Esc 返回。

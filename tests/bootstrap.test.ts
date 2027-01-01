@@ -25,6 +25,7 @@ import {
   parsePreservation,
   systemPromptFor,
 } from "../cli/bootstrap.js";
+import { COMMANDS } from "../cli/command-catalogue.js";
 import { commandContext } from "../cli/extensions.js";
 import { describeSlot } from "../cli/parts.js";
 import { prepareSessionRuntime } from "../cli/session-runtime.js";
@@ -36,6 +37,7 @@ import type { Price } from "../src/cost.js";
 import { lockFile } from "../src/file-lock.js";
 import { EventLog } from "../src/log.js";
 import type { AssistantTurn, Provider } from "../src/provider.js";
+import { PRESET_SETTINGS } from "../src/settings.js";
 import { TaskSessions } from "../src/subagent.js";
 import { systemText } from "../src/system-prompt.js";
 import { contentText } from "../src/tool-result.js";
@@ -905,6 +907,17 @@ describe("会话恢复", () => {
       expect(readFileSync(join(root, "README.zh-CN.md"), "utf8")).toContain(
         `(manual/zh-CN/${page}.md)`,
       );
+    }
+    // 每个设置键与斜杠命令在两种语言的手册里都写到。
+    for (const dir of ["manual", "manual/zh-CN"]) {
+      const text = MANUAL_PAGES.map((page) =>
+        readFileSync(join(root, dir, `${page}.md`), "utf8"),
+      ).join("\n");
+      const missing = [
+        ...PRESET_SETTINGS.map(({ key }) => key),
+        ...COMMANDS.map(({ name }) => `/${name}`),
+      ];
+      expect(missing.filter((word) => !text.includes(word))).toEqual([]);
     }
     const file = join(tmp, ".agents", "skills", "proof", "SKILL.md");
     mkdirSync(join(tmp, ".agents", "skills", "proof"), { recursive: true });

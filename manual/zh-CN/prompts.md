@@ -29,3 +29,9 @@ Clarook 也读你的 Claude Code 文件。`~/.claude/CLAUDE.md` 排在 `~/.claro
 把内容存为 `~/.clarook/SYSTEM.md` 可以替换内置的角色与规则，存为 `~/.clarook/APPEND_SYSTEM.md` 则追加到系统提示词。替换之后，你自己的和项目的 `AGENTS.md`、`CLAUDE.md` 指令、记忆与技能照常跟在后面发送。只想发送你的文件时，把 `prompt.sections` 设为 `env`。项目可以带自己的 `.clarook/SYSTEM.md` 和 `.clarook/APPEND_SYSTEM.md`。项目里的文件只在这个项目目录受信时使用，和项目扩展、项目包是同一个决定（见[项目信任](tools.md#项目信任)）。受信项目的文件取代你的同名文件，两者不合并。`--system-prompt` 和 `--append-system-prompt`，或 `/settings` 与配置 `defaults` 里的 `systemPromptFile`、`appendSystemPromptFile`，优先于这两处。使用 `--extension-discovery user` 或 `off` 时，未受信项目的文件直接跳过，不询问。 受信项目的文件盖过 `~/.clarook` 下的同名文件时，`/resources` 会列出生效的和被跳过的文件。
 
 项目还可以带 `.clarook/settings.json`（一个和配置里 `defaults` 同形的对象）和 `.clarook/themes/` 目录，两者同属这一次目录审核。目录受信后，项目的设置盖过你的 `defaults`；预设和命令行参数仍然优先。项目主题可以按名字选用，同名时你自己的主题优先。值来自这个文件时，`/settings` 屏把来源写成 `project settings`。项目层只对启动 Clarook 时所在的目录生效。这个文件和你的配置里的值与命令行参数一样校验：不在可选范围内的值、JSON 类型不对的值（列表写成了字符串、开关写成了字符串）会让启动停下，并写明是哪个文件。`null` 表示这个文件不设置这一项。
+
+## 跨会话记住事情
+
+记忆缺省关闭。用 `--memory` 或 `prompt.memory` 打开，下次启动生效。打开后模型多一个 `remember` 工具，每次往名为 `Memory (written by agent)` 的一节里加一行带日期的记录：写进项目的 `AGENTS.md`；到处都适用的写进 `~/.clarook/AGENTS.md`。文件的其他部分保持你写的样子。新记录从下一个会话起送给模型。
+
+`/memory` 列出和删除记录：`/memory show`、`/memory forget N`、`/memory clear`。每个文件最多 200 条、8 KB；满了之后工具报错，不会丢掉旧的。项目的 `AGENTS.md` 是指向项目之外的链接时，不往里写。
