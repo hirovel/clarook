@@ -101,7 +101,7 @@ The result also has `model`, `configFile`, `sessionFile` (undefined for a memory
 
 ### Built-in tools
 
-`createBuiltinTools(cwd, options)` returns the built-in tools for one folder: `read`, `write`, `edit`, `bash` and `fetch`. Options add `search` (`grep` and `glob`), `plan`, `powershell` on Windows, `afterEdit` (a command run after each edit) and `fetch` (the `fetch` section of the config). `read`, `write` and `edit` from one call share what the model last saw of each file, so a whole-file write notices changes made elsewhere. Select tools by name:
+`createBuiltinTools(cwd, options)` returns the built-in tools for one folder: `read`, `write`, `edit`, `bash` and `fetch`. Options add `search` (`grep` and `glob`), `plan`, `powershell` on Windows, `afterEdit` (a command run after each edit), `shellOutput` (KiB kept from the end of command output, default 50) and `fetch` (the `fetch` section of the config). `read`, `write` and `edit` from one call share what the model last saw of each file, so a whole-file write notices changes made elsewhere. Select tools by name:
 
 ```ts
 import { createBuiltinTools, createSessionHost, EventLog } from "clarook";

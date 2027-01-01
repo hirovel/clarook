@@ -18,8 +18,10 @@ import {
   deriveMessages,
   omittedEvents,
   prepareToolReplay,
+  projectionRevisions,
   requestInput,
   requestMessages,
+  toolReplayEvidence,
 } from "../src/messages.js";
 import type { AssistantTurn, NativeWindow, Provider } from "../src/provider.js";
 import { anthropic } from "../src/providers/anthropic.js";
@@ -709,6 +711,76 @@ describe("composeContext", () => {
       ];
       expect(() => prepareToolReplay(events)).toThrow(/Invalid tools\/replay source/);
     }
+  });
+});
+
+describe("projectionRevisions", () => {
+  // 提取路线据此跳过重建。漏登记一类会改动旧消息的事实,坏副本就可能被放行。
+  it("修订数相同的两个边界,较早的投影就是较晚投影里来源更早的那些消息", () => {
+    const at = "";
+    const say = (text: string): AgentEvent => ({ type: "user/message", at, text });
+    const answer = (id?: string): AgentEvent => ({
+      type: "assistant/message",
+      at,
+      text: "a",
+      toolCalls: id ? [{ id, name: "r", args: {} }] : [],
+      stopReason: id ? "tool" : "end",
+      opaque: { kind: "anthropic-thinking", blocks: [id ?? "end"] },
+    });
+    const events: AgentEvent[] = [
+      { type: "session/start", at, model: "m", system: "S" },
+      say("one"),
+      answer("x"),
+      { type: "tool/unresolved", at, callEvent: 2, callId: "x", name: "r", content: "unknown" },
+      { type: "tool/unresolved", at, callEvent: 2, callId: "x", name: "r", content: "again" },
+      answer(),
+      // 真实结果迟到:#3、#4 的未知结果撤走。
+      {
+        type: "tool/result",
+        at,
+        callEvent: 2,
+        callId: "x",
+        name: "r",
+        content: "R",
+        isError: false,
+      },
+      say("three"),
+      answer(),
+      { type: "context/edit", at, target: 1, field: "content", value: "ONE" },
+      say("four"),
+      { type: "context/drop", at, target: 7 },
+      say("five"),
+      { type: "tools/replay", at, invalid: [5], omitted: [5] },
+      say("six"),
+      answer(),
+      { type: "context/select", at, target: 14 },
+      say("seven"),
+      { type: "context/branch", at, target: 12, summary: "B", source: { position: 17 } },
+      say("eight"),
+      // 覆盖起点写在摘要之后:走到 #23 才插入摘要。
+      { type: "compaction", at, summary: "Z", coversFrom: 23, coversUpTo: 24, strategy: "x" },
+      say("nine"),
+      say("ten"),
+      say("eleven"),
+      say("twelve"),
+      { type: "compaction", at, cleared: [6], strategy: "x" },
+      say("thirteen"),
+    ];
+    const revisions = projectionRevisions(events, toolReplayEvidence(events).omittedAt);
+    let compared = 0;
+    for (let later = 0; later < events.length; later++) {
+      const whole = composeContext(events, later);
+      for (let earlier = 0; earlier < later; earlier++) {
+        if (revisions[earlier] !== revisions[later]) continue;
+        const own = whole.provenance.map(({ event }) => event < earlier);
+        expect(composeContext(events, earlier), `#${earlier} in #${later}`).toEqual({
+          messages: whole.messages.filter((_, index) => own[index]),
+          provenance: whole.provenance.filter((_, index) => own[index]),
+        });
+        compared++;
+      }
+    }
+    expect(compared).toBeGreaterThan(10);
   });
 });
 

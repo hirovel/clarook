@@ -287,6 +287,8 @@ export type TuiAppDeps = {
   entryRenderers?: Readonly<Record<string, EntryRenderer>>;
   inputHandlers?: readonly LoadedInputHandler[];
   userShellHandlers?: readonly LoadedUserShellHandler[];
+  /** `!` 命令的输出上限,KiB(设置 shellOutput)。 */
+  shellOutput?: number;
   /** 缓存保活的模式(配置 cacheWarming)与扩展的决定改写。 */
   cacheWarming?: Preset["cacheWarming"];
   cacheWarmingHandlers?: readonly CacheWarmingDecisionHandler[];

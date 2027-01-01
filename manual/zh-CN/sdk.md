@@ -101,7 +101,7 @@ console.log(`${model}, saved to ${sessionFile}`);
 
 ### 内置工具
 
-`createBuiltinTools(cwd, options)` 返回一个目录的内置工具：`read`、`write`、`edit`、`bash`、`fetch`。选项可加 `search`（`grep` 与 `glob`）、`plan`、Windows 上的 `powershell`、`afterEdit`（每次编辑后运行的命令）和 `fetch`（配置里的 `fetch` 段）。同一次调用得到的 `read`、`write`、`edit` 共用模型上次看到的文件内容，整文件写入时能发现别处的改动。按名字挑选：
+`createBuiltinTools(cwd, options)` 返回一个目录的内置工具：`read`、`write`、`edit`、`bash`、`fetch`。选项可加 `search`（`grep` 与 `glob`）、`plan`、Windows 上的 `powershell`、`afterEdit`（每次编辑后运行的命令）、`shellOutput`（命令输出留末尾多少 KiB，缺省 50）和 `fetch`（配置里的 `fetch` 段）。同一次调用得到的 `read`、`write`、`edit` 共用模型上次看到的文件内容，整文件写入时能发现别处的改动。按名字挑选：
 
 ```ts
 import { createBuiltinTools, createSessionHost, EventLog } from "clarook";

@@ -256,6 +256,8 @@ export type Preset = {
   reviewModel?: string;
   /** write 与 edit 写入成功后运行的检查命令;`{file}` 换成写入的文件。失败时输出附在工具结果后。缺省不设。 */
   afterEdit?: string;
+  /** bash、powershell 与用户 `!` 命令的输出留末尾多少 KiB,1 到 256,缺省 50;全文仍存文件。 */
+  shellOutput?: number;
   /** TUI 启动后异步检查新版,仅提示,不自动安装。 */
   checkUpdates?: boolean;
   /** 扩展模块路径列表。 */
@@ -890,6 +892,7 @@ const PRESET_SHAPE: Shape = {
     review: true,
     reviewModel: true,
     afterEdit: true,
+    shellOutput: true,
     checkUpdates: true,
     extensions: true,
     extensionDiscovery: true,

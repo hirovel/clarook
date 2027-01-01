@@ -377,6 +377,16 @@ export const SETTINGS: readonly SettingDef[] = [
   },
   {
     target: "preset",
+    key: "shellOutput",
+    group: "tools",
+    type: "number",
+    values: [{ label: "8" }, { label: "16" }, { label: "50" }, { label: "100" }],
+    note: "KiB kept from the end of bash, powershell and ! command output, 1 to 256 · the full output stays in a file",
+    builtin: 50,
+    scope: "next start",
+  },
+  {
+    target: "preset",
     key: "toolPrompts",
     group: "tools",
     type: "enum",
@@ -1391,6 +1401,12 @@ export function parseSetting(def: SettingDef, text: string): unknown {
         )
       )
         return positiveIntegerSetting(def.key, n);
+      // 上限也是命令运行时内存里留的窗口,所以封顶。
+      if (def.key === "shellOutput") {
+        if (!Number.isInteger(n) || n < 1 || n > 256)
+          throw new Error("shellOutput takes a whole number of KiB from 1 to 256");
+        return n;
+      }
       if (def.key === "compactionRatio") {
         if (!t || !Number.isFinite(n) || n < 0 || n >= 1)
           throw new Error("compactionRatio takes 0 (off) or a fraction between 0 and 1");

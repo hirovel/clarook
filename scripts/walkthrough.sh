@@ -122,6 +122,11 @@ steps() { # steps <列> <行>
   shot 05-settings >/dev/null
   step "Esc leaves settings" back
 
+  lit "/settings shellOutput"
+  keys Enter
+  step "/settings shellOutput opens the output limit" waitfor "Command output limit" 10
+  step "Esc leaves the output limit" back
+
   lit "/settings sessionSync"
   keys Enter
   step "/settings sessionSync opens the sync level" waitfor "Sync the session" 10

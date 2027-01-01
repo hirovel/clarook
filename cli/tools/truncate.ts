@@ -14,12 +14,18 @@ export type TruncationPolicy = ((output: string, override?: TruncationLimits) =>
   readonly side?: "head";
   /** 只看开头这么多行:调用方可以只备好这一段,用 totalLines 说明全文有几行,结果与给全文相同。 */
   readonly maxLines?: number;
+  /** 最多留这么多字节:采集方据此定内存窗口,工具描述据此写数字。 */
+  readonly maxBytes?: number;
 };
 
 export type TruncationLimits = { maxLines?: number; maxBytes?: number; totalLines?: number };
 
 const DEFAULT_LINES = 2000;
 export const DEFAULT_BYTES = 50 * 1024;
+
+/** 命令输出的上限(设置 shellOutput,单位 KiB);不设用缺省。行数上限不变。 */
+export const shellTail = (kib?: number): TruncationPolicy =>
+  keepTail(kib === undefined ? {} : { maxBytes: kib * 1024 });
 
 /** 字节上限内最多能留几行,至少一行;fromEnd 时从末尾数起。逐行累计,不反复拼接整段文本。 */
 function linesWithin(lines: readonly string[], byteLimit: number, fromEnd: boolean): number {
@@ -37,6 +43,10 @@ function linesWithin(lines: readonly string[], byteLimit: number, fromEnd: boole
 /** 保尾:适合命令输出 —— 错误与结论通常在末尾。bash 工具的默认。 */
 export function keepTail(limits: TruncationLimits = {}): TruncationPolicy {
   const { maxLines = DEFAULT_LINES, maxBytes = DEFAULT_BYTES } = limits;
+  return Object.assign(keepTailOf(maxLines, maxBytes), { maxBytes });
+}
+
+function keepTailOf(maxLines: number, maxBytes: number): TruncationPolicy {
   return (output, override) => {
     const byteLimit = override?.maxBytes ?? maxBytes;
     const lines = output.split("\n");
@@ -64,7 +74,11 @@ export function keepTail(limits: TruncationLimits = {}): TruncationPolicy {
 /** 保头:适合文件内容与列表 —— 开头是结构所在。read 工具的默认。 */
 export function keepHead(limits: TruncationLimits = {}): TruncationPolicy {
   const { maxLines = DEFAULT_LINES, maxBytes = DEFAULT_BYTES } = limits;
-  return Object.assign(keepHeadOf(maxLines, maxBytes), { side: "head" as const, maxLines });
+  return Object.assign(keepHeadOf(maxLines, maxBytes), {
+    side: "head" as const,
+    maxLines,
+    maxBytes,
+  });
 }
 
 function keepHeadOf(maxLines: number, maxBytes: number): TruncationPolicy {

@@ -8,6 +8,7 @@ import { history, nestedCall } from "../src/history.js";
 import { compactionState, editState } from "../src/messages.js";
 import { contentBlocks, contentText, type RecordedToolContent } from "../src/tool-result.js";
 import { type RequestRecord, requestUsage } from "./inspector-requests.js";
+import { shellTail } from "./tools/truncate.js";
 
 export type ResultCost = {
   /** tool/result 在日志中的下标。 */
@@ -45,6 +46,31 @@ export type ResultCosts = {
   /** 估算超出供应商报数的部分;大于 0 时占比没有意义。 */
   over: number;
 };
+
+/** 截断说明约占的 token;一条原来没截断的输出改成截断后会多出这一段。 */
+const NOTE_TOKENS = 60;
+
+/**
+ * 假如命令输出的上限是 kib,有用量的那些请求合计少带多少 token。步骤按原样算:
+ * 模型为了看全文多走的步数不知道,所以这是上限。只算工具结果,用户自己的 `!` 命令不在内。
+ */
+export function shellCapSaving(
+  events: readonly AgentEvent[],
+  rows: readonly ResultCost[],
+  kib: number,
+): number {
+  const cut = shellTail(kib);
+  let saved = 0;
+  for (const row of rows) {
+    if (!row.reported || (row.name !== "bash" && row.name !== "powershell")) continue;
+    const result = events[row.event];
+    if (result?.type !== "tool/result") continue;
+    const { text, truncated } = cut(contentText(result.content));
+    if (truncated)
+      saved += Math.max(0, row.size - estimateTokens(text) - NOTE_TOKENS) * row.reported;
+  }
+  return saved;
+}
 
 /** 事件下标 → 此刻随请求发出的估算大小。 */
 type Carried = Map<number, number>;

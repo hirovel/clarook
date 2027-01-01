@@ -1,6 +1,6 @@
 import { eventIndex } from "./event-index.js";
 import { type AgentEvent, isConversationRequest, type ToolCall } from "./events.js";
-import { history, isDialogue, nestedCall } from "./history.js";
+import { history, isDialogue, isNavigation, nestedCall } from "./history.js";
 import { omitOldestImages } from "./image-limit.js";
 import type { ImageInput } from "./images.js";
 import { freezeJson } from "./json-snapshot.js";
@@ -275,6 +275,36 @@ export function toolReplayEvidence(events: readonly AgentEvent[]): {
 } {
   const replay = toolReplay(events, events.length, (before) => baseComposition(events, before));
   return { invalid: replay.invalid, omittedAt: replay.omittedAt };
+}
+
+/**
+ * 每个边界之前有几处事实会改动已经投影出的消息。两个边界的数相同,就只差追加:
+ * 较早边界的投影,等于较晚边界的投影里来源在它之前的那些消息,次序不变。
+ * 新增会改动已有消息的事件类型时,要登记在这里。
+ */
+export function projectionRevisions(
+  events: readonly AgentEvent[],
+  omittedAt: ReadonlyMap<number, number>,
+): number[] {
+  const changes = new Set(omittedAt.values());
+  const unresolved = new Set<string>();
+  events.forEach((e, index) => {
+    if (
+      isNavigation(e) ||
+      e.type === "context/edit" ||
+      e.type === "context/drop" ||
+      e.type === "compaction" ||
+      e.type === "tool/unresolved" ||
+      // 补记过未知结果的调用又等到了结果:那条未知结果撤走。
+      (e.type === "tool/result" && unresolved.has(e.callId))
+    )
+      changes.add(index);
+    if (e.type === "tool/unresolved") unresolved.add(e.callId);
+    // 摘要要走到覆盖起点才插入;起点可能写在摘要事件之后。
+    if (e.type === "compaction" && e.coversFrom !== undefined) changes.add(e.coversFrom);
+  });
+  let count = 0;
+  return events.map((_, index) => (changes.has(index) ? count++ : count));
 }
 
 /** 请求正文的紧凑描述展开成全部消息;因总量超限没带的图片这里还在。 */

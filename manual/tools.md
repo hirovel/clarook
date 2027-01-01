@@ -92,6 +92,18 @@ or start with `--after-edit 'ruff check {file}'`. Clarook runs the command in th
 
 The command comes from your settings and runs like a command you type yourself. A project can set it only through `.clarook/settings.json`, which needs the project trust described above. Keep it fast: it runs once per edit and the model waits for it. In a pipeline the exit code is that of the last command, so `tsc | head` never fails; leave the output whole, Clarook cuts it.
 
+## Limit command output
+
+When a `bash`, `powershell` or `!` command prints a lot, the model gets the end of the output: at most 2,000 lines and 50 KiB. The result says which part is shown and gives the path of a file with the full output, so the model can search the rest. Set `shellOutput` to change the 50 KiB, from 1 to 256:
+
+```json
+{ "defaults": { "shellOutput": 16 } }
+```
+
+or start with `--shell-output 16`. The tool description the model reads states the limit you chose. A new value takes effect at the next start.
+
+Output stays in the conversation and is sent again with every request, so a lower limit reduces the input tokens of long sessions. The cost is that the model may need another step to look in the file. `/inspect usage` estimates how much less input the current session would have used at 16 and at 8 KiB. The limit does not apply to `read`, to the `afterEdit` check, or to what scripts in code mode receive.
+
 ## Tool calls in detail
 
 Built-in `edit` accepts `path` and a nonempty `edits` array. Each item has `oldText`, `newText` and optional `replaceAll`. Every item searches the same original file; matching, ambiguity or overlap errors leave the whole group unwritten. Each item requires a unique match unless it explicitly sets `replaceAll: true`. Valid changes are written together after all checks. Before validation, three common shapes are rearranged into the `edits` array: `edits` sent as a JSON string, a single edit object in place of the array, and one replacement given at the top level (`oldText`, `newText`, optional `replaceAll`). Other shapes are rejected. The session keeps the arguments as the model sent them. Tool previews show each requested replacement and its range; historical parameters remain readable. `edit` matches text with every line ending treated as LF, so an `oldText` copied from `read` output also matches in a file that mixes CRLF and LF lines. Lines outside the replaced text keep their own endings, the new text takes the ending of the line where the replacement starts, and a byte-order mark stays in place.

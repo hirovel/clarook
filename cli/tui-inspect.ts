@@ -33,11 +33,12 @@ import {
 import { keyLabel } from "./keybindings.js";
 import { describeStatus } from "./mcp/bridge.js";
 import { skillSizeHint, skillSources } from "./prompt.js";
-import { resultCosts } from "./result-costs.js";
+import { resultCosts, shellCapSaving } from "./result-costs.js";
 import { scanUsage, type UsageReport, usageDirectories, usageText } from "./session-usage.js";
 import { listSessions, sessionRows } from "./sessions.js";
 import { childName } from "./task-view.js";
 import { c } from "./theme.js";
+import { DEFAULT_BYTES } from "./tools/truncate.js";
 import { hangLine } from "./tui-block.js";
 import type { TuiContext } from "./tui-context.js";
 import { editsList } from "./tui-edit.js";
@@ -287,6 +288,9 @@ const LARGE_RESULT = 1000;
 /** 列几条发出过的,几条还没发出的:两类分开,新结果不会被旧的挤掉。 */
 const RESULT_ROWS = 5;
 const WAITING_ROWS = 3;
+/** 估算哪几档较小的命令输出上限,KiB;省不到 1% 的不写。 */
+const SMALLER_CAPS = [16, 8];
+const WORTH_SAVING = 0.01;
 
 /** /inspect usage 的两节:对话输入里工具结果占多少,以及累计最贵的几条结果。数字来自 resultCosts。 */
 function resultCostLines(
@@ -367,6 +371,22 @@ function resultCostLines(
       }${report.unreported ? ` ${plural(report.unreported, "request")} without reported usage counted here, but not in the share or the cost.` : ""}`,
     ),
   );
+  // 估算超出报告的总量时占比没有意义,与上一节一样不写。
+  const caps =
+    report.input > 0 && report.over === 0
+      ? SMALLER_CAPS.filter((kib) => kib < (ctx.deps.shellOutput ?? DEFAULT_BYTES / 1024)).flatMap(
+          (kib) => {
+            const share = shellCapSaving(ctx.log.events, report.rows, kib) / report.input;
+            return share >= WORTH_SAVING ? [`≈${Math.round(share * 100)}% at ${kib} KiB`] : [];
+          },
+        )
+      : [];
+  if (caps.length)
+    lines.push(
+      aside(
+        `With a smaller command output limit, the same steps would have used less input: ${caps.join(", ")}. Setting: shellOutput.`,
+      ),
+    );
   return lines;
 }
 

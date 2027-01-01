@@ -455,6 +455,7 @@ export async function startTuiSession(options: {
           ...(args.lifecycleErrorPolicy && { lifecycleErrorPolicy: args.lifecycleErrorPolicy }),
 
           ...(args.foldLines !== undefined && { foldLines: args.foldLines }),
+          ...(args.shellOutput !== undefined && { shellOutput: args.shellOutput }),
           ...(args.imageWidthCells !== undefined && { imageWidthCells: args.imageWidthCells }),
           ...(args.mermaid && { mermaid: args.mermaid }),
           ...(args.animation && { animation: args.animation }),

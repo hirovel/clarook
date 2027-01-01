@@ -286,11 +286,11 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
 
     // 输入的构成与最贵的结果:花费跟着开关走,没有价格只写 token,估算超过报数时不写占比。
     const at = "";
-    const carried = (inputTokens: number) => {
+    const carried = (inputTokens: number, name = "echo", size = 8000) => {
       const log = new EventLog();
       log.append({ type: "session/start", at, model: "m", system: "s" });
       for (const id of ["one", "two"]) {
-        const toolCalls = [{ id, name: "echo", args: { command: `run ${id}` } }];
+        const toolCalls = [{ id, name, args: { command: `run ${id}` } }];
         const callEvent = log.append({
           type: "assistant/message",
           at,
@@ -298,8 +298,8 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
           toolCalls,
           stopReason: "tool",
         });
-        const fields = { at, callEvent, callId: id, name: "echo", isError: false };
-        log.append({ type: "tool/result", ...fields, content: "x".repeat(8000) });
+        const fields = { at, callEvent, callId: id, name, isError: false };
+        log.append({ type: "tool/result", ...fields, content: "x".repeat(size) });
         if (id === "two") break;
         for (let n = 0; n < 2; n++) {
           const sent = { messages: 1, tools: [], estimatedTokens: 1, reason: "turn" as const };
@@ -327,6 +327,12 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
       "$",
     );
     expect(await costPage(carried(5000), { showCostEstimate: true })).not.toContain("$");
+    expect(costly).not.toContain("shellOutput");
+    // 一条 40000 字的命令输出带了两次:两档上限各省多少;已经设到那一档的不再写。
+    const long = carried(20000, "bash", 40000);
+    const caps = (await costPage(long, {})).replace(/\s+/g, " ");
+    expect(caps).toContain("used less input: ≈29% at 16 KiB, ≈39% at 8 KiB. Setting: shellOutput.");
+    expect(await costPage(long, { shellOutput: 16 })).not.toContain("at 16 KiB");
     const narrow = await costPage(carried(1000), priced, 60);
     expect(narrow).toContain("≈4.0k tok estimated");
     expect(narrow).not.toContain("%");

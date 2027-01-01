@@ -35,6 +35,8 @@ export type BuiltinToolOptions = {
   powershell?: boolean;
   /** write 与 edit 成功后运行的检查命令(设置 afterEdit)。 */
   afterEdit?: string;
+  /** bash 与 powershell 的输出上限,KiB(设置 shellOutput),缺省 50。 */
+  shellOutput?: number;
   /** fetch 的配置,同配置文件的 fetch 段。 */
   fetch?: FetchConfig;
 };

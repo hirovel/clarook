@@ -84,6 +84,9 @@ describe("开关登记表", () => {
     expect(shape({ model: 5 })).toThrow(
       /^Invalid model 5 in defaults of .+: model takes a string$/,
     );
+    for (const value of [0, 257, 1.5, "8"])
+      expect(shape({ shellOutput: value })).toThrow(/shellOutput takes a (whole )?number/);
+    expect(parseCommonArgs(["--shell-output", "256"]).shellOutput).toBe(256);
     expect(shape({ compaction: "zip" })).toThrow(
       /^Invalid compaction "zip" in defaults of .+: unknown compaction strategy "zip"; choices: summary llm clear pipeline native, or a module path$/,
     );
@@ -225,6 +228,7 @@ describe("开关登记表", () => {
       steeringMode: "all",
       followUpMode: "all",
       afterEdit: "true",
+      shellOutput: 16,
       notify: "off",
       checkUpdates: false,
       cacheWarming: "idle",
@@ -320,6 +324,7 @@ describe("开关登记表", () => {
       steeringMode: args.steeringMode,
       followUpMode: args.followUpMode,
       afterEdit: args.afterEdit,
+      shellOutput: args.shellOutput,
       notify: args.notify,
       checkUpdates: args.checkUpdates,
       cacheWarming: args.cacheWarming,

@@ -785,6 +785,7 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
               { command, cwd: runtime.cwd, excludeFromContext },
               {},
               runtime.userShellHandlers,
+              args.shellOutput,
             ),
         });
       let commands = buildCommands();

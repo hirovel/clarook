@@ -12,6 +12,7 @@ import {
   isProjected,
   omittedEvents,
   prepareToolReplay,
+  projectionRevisions,
   requestInput,
   sideMessages,
   toolReplayEvidence,
@@ -175,7 +176,7 @@ export function copyHistory(events: readonly AgentEvent[], scope: SessionCopy): 
   if (source !== events) publishIndex(Object.freeze(source), new EventIndex());
   equivalent(store, codemodeStore(target), "the selected codemode store would change");
   assertSameContext(source, target, evidence, keep, I);
-  assertSameFacts(source, target, keep, I);
+  assertSameFacts(source, target, evidence, keep, I);
   return captureCopy(events, target, mapped);
 }
 
@@ -485,24 +486,70 @@ function proveInputs(
   }
 }
 
+/**
+ * 不带正文的请求,输入就是它那一刻的标准投影。两份数组在几条请求之间都只有追加时,
+ * 最后一条的投影与来源逐条对上,前面各条就是同一段开头,不必各自重建。
+ * 只回答“已证明”;对不上的留给逐条核对,由它决定拒绝哪一条。
+ */
+function sharedInputs(
+  source: readonly AgentEvent[],
+  target: readonly AgentEvent[],
+  evidence: ReturnType<typeof toolReplayEvidence>,
+  requests: readonly number[],
+  keep: ReadonlySet<number>,
+  I: (index: number) => number,
+): Set<number> {
+  const before = projectionRevisions(source, evidence.omittedAt);
+  const after = projectionRevisions(target, toolReplayEvidence(target).omittedAt);
+  const same = (index: number): boolean => {
+    const original = composeContext(source, index);
+    const copied = composeContext(target, I(index));
+    return (
+      isDeepStrictEqual(original.messages, copied.messages) &&
+      isDeepStrictEqual(original.native, copied.native) &&
+      original.provenance.every(
+        ({ event }, at) => keep.has(event) && I(event) === copied.provenance[at]?.event,
+      )
+    );
+  };
+  const proven = new Set<number>();
+  let revision = "";
+  let shared = false;
+  for (const index of [...requests].reverse()) {
+    const own = `${before[index]}:${after[I(index)]}`;
+    if (own !== revision) shared = same(index);
+    revision = own;
+    if (shared) proven.add(index);
+  }
+  return proven;
+}
+
 /** 每条保留的请求与工具事实:输入、工具声明与归属在副本里推得出同一结果。 */
 function assertSameFacts(
   source: readonly AgentEvent[],
   target: readonly AgentEvent[],
+  evidence: ReturnType<typeof toolReplayEvidence>,
   keep: ReadonlySet<number>,
   I: (index: number) => number,
 ): void {
   const route = history(source);
   const copiedRoute = history(target);
-  for (const index of [...keep].sort((left, right) => left - right)) {
+  const kept = [...keep].sort((left, right) => left - right);
+  // 请求事件本身也原样搬了过来,少带几张图片等记录才相同。
+  const bare = kept.filter((index) => {
+    const event = source[index];
+    return event?.type === "request" && !event.body && target[I(index)] === event;
+  });
+  const proven = sharedInputs(source, target, evidence, bare, keep, I);
+  for (const index of kept) {
     const event = source[index];
     if (event?.type === "request") {
-      const actual = requestInput(source, index);
-      equivalent(
-        actual,
-        requestInput(target, I(index)),
-        `request #${index} requires history outside the selected route`,
-      );
+      if (!proven.has(index))
+        equivalent(
+          requestInput(source, index),
+          requestInput(target, I(index)),
+          `request #${index} requires history outside the selected route`,
+        );
       equivalent(
         toolDefinitionsForRequest(source, index),
         toolDefinitionsForRequest(target, I(index)),

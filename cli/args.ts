@@ -114,6 +114,8 @@ export type CommonArgs = {
   screen?: "alt" | "main";
   /** 编辑后检查命令(--after-edit / 配置 afterEdit)。 */
   afterEdit?: string;
+  /** 命令输出上限,KiB(--shell-output / 配置 shellOutput)。 */
+  shellOutput?: number;
   /** 桌面通知(--notify / 配置 notify)。 */
   notify?: "unfocused" | "always" | "off";
   checkUpdates?: boolean;
@@ -445,6 +447,7 @@ export function parseCommonArgs(
       case "--compaction-acceptance":
       case "--compaction-reserve":
       case "--file-history":
+      case "--shell-output":
       case "--project-trust":
       case "--lifecycle-error-policy":
       case "--input-error-policy":
@@ -789,6 +792,7 @@ Options
   --screen alt|main              alt (default): fixed header and status, own scrolling, mouse, search; main keeps the terminal scrollback
   --external-editor COMMAND     edit the current draft with Ctrl+G (uses VISUAL or EDITOR by default)
   --after-edit COMMAND           run after each write or edit; {file} is the changed file, already quoted; a failing exit code appends the output to the tool result
+  --shell-output N               KiB kept from the end of bash, powershell and ! command output, 1 to 256 (default 50); the full output stays in a file
   --notify unfocused|always|off  desktop notification when a turn ends (default: only while the terminal is unfocused)
   --check-updates | --no-check-updates  check for a newer release at TUI startup (default: on); never installs automatically
   --offline                      no automatic network activity: no release check, no model catalog refresh
@@ -843,6 +847,7 @@ const LAYER_KEYS = [
   "animation",
   "redraw",
   "imageWidthCells",
+  "shellOutput",
   "statusWidgets",
   "showCostEstimate",
   "screen",

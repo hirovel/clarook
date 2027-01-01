@@ -10,6 +10,8 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 - `/inspect usage` shows how much of the input was tool results, and lists the results that used the most: how many requests carried each one, the total tokens and the estimated cost. This replaces **Largest additions**.
 - The line after a long turn says what ran after the last file change: `then 5 commands, last ✓`, `last ✗` or `then no commands`. When the line does not fit, it drops the number of requests first, then the clock time.
 
+- `shellOutput` (`--shell-output`) sets how many KiB of `bash`, `powershell` and `!` command output the model gets, from 1 to 256. The default stays 50. `/inspect usage` estimates how much less input the session would have used at 16 and 8 KiB.
+
 ### Fixed
 
 - Extracting, cloning or forking a route works after you went back in the session tree and then asked a `/btw` question or compacted with a built-in strategy.
@@ -18,6 +20,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 - A queued message you edited in `/session inputs` comes back into the input as edited, not as first typed.
 - Options such as `--model` still apply when you cancel the preparation of a resumed session and prepare it again.
 - Tool names with terminal control sequences are cleaned in `/inspect usage`.
+- Extracting the current route from a long session that went back to an earlier point is much faster: about 0.2 s instead of 9 s for 3,000 steps without compaction.
 
 ## [0.2.0] - 2027-01-01
 

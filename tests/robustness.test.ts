@@ -12,8 +12,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { buildTools } from "../cli/bootstrap.js";
 import {
   type CrashRecord,
   crashNotice,
@@ -48,7 +49,7 @@ import { postEvents } from "../src/providers/http.js";
 import { feedChunk, finishAcc, newAcc } from "../src/providers/openai-chat.js";
 import { StreamStall, sseData, sseEvents, streamError } from "../src/providers/sse.js";
 import { contentText } from "../src/tool-result.js";
-import { ToolOutcomeUnknownError } from "../src/tools.js";
+import { type Tool, ToolOutcomeUnknownError } from "../src/tools.js";
 import { until } from "./helpers/async.js";
 import { testDirectory } from "./helpers/setup.js";
 
@@ -500,6 +501,34 @@ describe("bash 工具的边界", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 15000);
+
+  it("shellOutput 改命令输出的上限:比缺省小与大都按它留末尾,描述、范围与全文路径一致", async () => {
+    // 每行 81 字节、不重复,1500 行共 121500 字节:行数不到 2000,只有字节上限起作用。
+    const command = "awk 'BEGIN{for(i=1;i<=1500;i++) printf \"%080d\\n\", i}'";
+    const run = async (shellOutput?: number) => {
+      const tool = buildTools({ ...(shellOutput && { shellOutput }) }).find(
+        (t) => t.name === "bash",
+      ) as Tool;
+      const text = contentText((await tool.execute({ command }, ctx)).content);
+      const note = text.lastIndexOf("\n[showing ");
+      const full = text.match(/Full output: (.+)\]$/)?.[1] as string;
+      expect(text.slice(0, note).endsWith("1500")).toBe(true);
+      expect(text.slice(note)).toMatch(/^\n\[showing last \d+ of 121500 captured bytes\. /);
+      expect(statSync(full).size).toBe(121500);
+      rmSync(dirname(full), { recursive: true, force: true });
+      return { kept: note, limit: tool.description.match(/keeps the last .+? KiB\./)?.[0] };
+    };
+    for (const [kib, given] of [
+      [50, undefined],
+      [8, 8],
+      [100, 100],
+    ] as const) {
+      const { kept, limit } = await run(given);
+      expect(limit).toBe(`keeps the last ${kib} KiB.`);
+      expect(kept).toBeLessThanOrEqual(kib * 1024);
+      expect(kept).toBeGreaterThan(kib * 1024 - 100);
+    }
+  });
 
   it("执行中按节流交出当前输出尾部,命令结束前就能看到先到的行,最终结果不变", async () => {
     const seen: { text: string; at: number }[] = [];

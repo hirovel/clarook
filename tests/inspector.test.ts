@@ -21,7 +21,7 @@ import {
   messageBodyLines,
   requestUsage,
 } from "../cli/inspector-requests.js";
-import { resultCosts } from "../cli/result-costs.js";
+import { resultCosts, shellCapSaving } from "../cli/result-costs.js";
 import { type RequestRecording, readRequestRecording } from "../cli/session-records.js";
 import { timelineLines, timelineSummary, turnStarts, turnTimeline } from "../cli/timeline.js";
 import { unusedDefinitions } from "../cli/unused-definitions.js";
@@ -1402,6 +1402,17 @@ describe("请求检视器", () => {
     expect(first.rows[0]?.cost).toBeCloseTo(2000 / 1e6, 12);
     expect(first.rows[1]?.cost).toBeCloseTo((1000 + 250 + 75) / 1e6, 12);
     expect(report(plain.events, false).rows.every((row) => row.cost === undefined)).toBe(true);
+
+    // 上限改小能省多少:只算超出上限的命令输出,每次返回了用量的请求各省一份,扣掉截断说明的 60。
+    const capped = start();
+    capped.result("long", 5000);
+    capped.result("short", 2048);
+    capped.request({ inputTokens: 8000 });
+    capped.request();
+    capped.request({ inputTokens: 8000 });
+    const { rows } = report(capped.events);
+    expect(shellCapSaving(capped.events, rows, 8)).toBe((5000 - 2048 - 60) * 2);
+    expect(shellCapSaving(capped.events, rows, 20)).toBe(0);
 
     const compacted = start();
     const old = compacted.result("old", 3000);

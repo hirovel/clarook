@@ -89,6 +89,7 @@ import {
 import { createRememberTool, type MemoryFiles } from "./tools/memory.js";
 import { createGlobTool, createGrepTool } from "./tools/search.js";
 import { createSkillTool } from "./tools/skill.js";
+import { shellTail } from "./tools/truncate.js";
 import { plainDisplayText } from "./tui-format.js";
 import { installedRoot } from "./update-check.js";
 
@@ -467,6 +468,8 @@ export type BuildToolsOptions = {
   beforeWrite?: BeforeWrite;
   /** write 与 edit 写入成功后运行的检查命令(设置 afterEdit)。 */
   afterEdit?: string;
+  /** bash 与 powershell 的输出上限,KiB(设置 shellOutput)。 */
+  shellOutput?: number;
 };
 
 /**
@@ -497,6 +500,7 @@ export function builtinToolOptions(
     search: args.searchTools ?? false,
     powershell: args.powershell ?? false,
     ...(args.afterEdit && { afterEdit: args.afterEdit }),
+    ...(args.shellOutput !== undefined && { shellOutput: args.shellOutput }),
   };
 }
 
@@ -510,13 +514,14 @@ export function buildTools(opts: BuildToolsOptions = {}): Tool[] {
     ...(opts.afterEdit && { afterWrite: createEditCheck(opts.afterEdit, cwd) }),
     views,
   };
+  const truncate = shellTail(opts.shellOutput);
   // 工厂创建独立执行闭包;只有共享的 plan 描述需要复制。
   const base: Tool[] = [
     createReadTool({ cwd, views }),
     createWriteTool(cwd, writeHooks),
     createEditTool(cwd, writeHooks),
-    createBashTool({ cwd, ...(opts.search && { search: true }) }),
-    ...(opts.powershell && powerShellAvailable() ? [createPowerShellTool({ cwd })] : []),
+    createBashTool({ cwd, truncate, ...(opts.search && { search: true }) }),
+    ...(opts.powershell && powerShellAvailable() ? [createPowerShellTool({ cwd, truncate })] : []),
     // 缺省只有读、写、改、bash 与 fetch。搜索与计划工具要开才有:实测里模型用 bash 搜索,
     // 这三个工具几乎没被调用,定义却随每次请求发送。
     ...(opts.search ? [createGrepTool({ cwd }), createGlobTool(cwd)] : []),

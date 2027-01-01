@@ -8,6 +8,7 @@ import type { EventLog } from "../src/log.js";
 import type { TurnOutcome } from "../src/loop.js";
 import { ToolOutcomeUnknownError } from "../src/tools.js";
 import { executeUserShell } from "./tools/bash.js";
+import { shellTail } from "./tools/truncate.js";
 
 export type UserShellEvent = Extract<AgentEvent, { type: "user/shell" }>;
 type ShellResult = { content: string; isError: boolean; status: string };
@@ -28,6 +29,8 @@ export async function runShellCommand(
   input: { command: string; cwd: string; excludeFromContext: boolean },
   ui: { started?(): void; preview?(text: string): void; ended?(): void } = {},
   handlers: readonly LoadedUserShellHandler[] = [],
+  /** 设置 shellOutput;不给用缺省上限。 */
+  outputKiB?: number,
 ): Promise<{ outcome: TurnOutcome; event?: UserShellEvent }> {
   const id = randomUUID();
   let event: UserShellEvent | undefined;
@@ -90,6 +93,7 @@ export async function runShellCommand(
           input.cwd,
           { signal, ...(output && { output }) },
           ui.preview,
+          shellTail(outputKiB),
         );
     } catch (error) {
       result = {

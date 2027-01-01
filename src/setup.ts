@@ -275,6 +275,14 @@ export const SETUP_GUIDE: Readonly<Record<string, Guide>> = {
     reason:
       "Unset by default: the right command depends on the project, and it runs once per edit, so it has to be fast.",
   },
+  shellOutput: {
+    title: "Command output limit",
+    effect:
+      "How many KiB the model gets from the end of a bash, powershell or ! command's output. The full output stays in a file the model can search. At most 2,000 lines are kept either way.",
+    reason:
+      "50 KiB keeps most test and build output whole. Output stays in the conversation and is sent again with every request, so a smaller limit costs less; the model may then need an extra step to look in the file. /inspect usage estimates the difference for the current session.",
+    example: "16",
+  },
   toolPrompts: {
     title: "Tool descriptions",
     effect:

@@ -110,7 +110,7 @@ export const PIPELINE_STAGES: readonly PipelineStage[] = [
     description: "Each tool call is checked, run and its result returned to the model.",
     choices: ["execution"],
     slots: ["execution", "approve", "beforeToolCall", "afterToolCall"],
-    params: ["afterEdit", "fileHistory", "facts.repeats", "facts.slow"],
+    params: ["afterEdit", "shellOutput", "fileHistory", "facts.repeats", "facts.slow"],
     hooks: [],
   },
   {

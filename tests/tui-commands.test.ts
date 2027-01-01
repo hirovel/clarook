@@ -465,7 +465,7 @@ export default () => ({ commands: [{
     });
     const { app, term } = bootB(
       provider,
-      { cwd: tmp, readClipboard: async () => ({ image: testImage }) },
+      { cwd: tmp, shellOutput: 1, readClipboard: async () => ({ image: testImage }) },
       log,
     );
     try {
@@ -523,6 +523,10 @@ export default () => ({ commands: [{
       await app.submit("!!pwd -W 2>/dev/null || pwd");
       const directory = [...log.events].reverse().find((e) => e.type === "user/shell");
       expect(directory?.content).toContain(tmp.replace(/\\/g, "/"));
+      // 输出上限对 ! 命令同样生效:设为 1 KiB,留末尾几行,全文在文件里。
+      await app.submit("!!awk 'BEGIN{for(i=1;i<=50;i++) printf \"%080d\\n\", i}'");
+      const capped = [...log.events].reverse().find((e) => e.type === "user/shell")?.content;
+      expect(capped).toMatch(/50\n\[showing lines 39-51 of 51\. .*Full output: /);
       // 控制协议进入原始结果,仅显示处理;@引用不能被附件展开。
       await app.submit(
         "!printf '\\033[32mINCLUDED @missing\\033[0m\\n'; printf 'ERROR' >&2; exit 3",

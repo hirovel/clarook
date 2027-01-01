@@ -26,11 +26,11 @@ import {
   trackProcessGroup,
 } from "../background-processes.js";
 import { stopProcessTree } from "../process-tree.js";
-import { foldRepeats, keepTail, type TruncationPolicy } from "./truncate.js";
+import { DEFAULT_BYTES, foldRepeats, keepTail, type TruncationPolicy } from "./truncate.js";
 
 /** 缺省超时与模型可见的输出尾部预算。完整原文流式写入 Recording。 */
 export const DEFAULT_TIMEOUT_S = 120;
-const PREVIEW_BYTES = 50 * 1024;
+const PREVIEW_BYTES = DEFAULT_BYTES;
 const PROGRAM_BYTES = 1024 * 1024;
 /** 执行中部分输出的最小间隔:输出再密也只按这个节奏交出当前尾部。 */
 const UPDATE_THROTTLE_MS = 100;
@@ -77,6 +77,10 @@ export async function executeUserShell(
   };
 }
 
+/** 描述里的上限照实际的策略写;没有标明上限的自定义策略照旧写缺省值。 */
+const keepsLast = ({ maxBytes = DEFAULT_BYTES }: TruncationPolicy) =>
+  `Long output keeps the last ${Number((maxBytes / 1024).toFixed(1))} KiB.`;
+
 /** 超时后模型的下一步:改 timeout 参数。实测它会去改 shell 的 timeout 包装,而那超不过这里的上限。 */
 const TIMEOUT_HINT = "; to allow more time, rerun with a larger timeout parameter";
 
@@ -100,7 +104,7 @@ export function createBashTool(
       core:
         "Run a bash command; returns stdout and stderr combined. Each call already starts in the working directory, so do not prefix commands with cd; a cd inside a command lasts for that call only. " +
         `Default timeout ${defaultTimeout} s. Set the timeout parameter for a command that may run longer; a shell timeout wrapper cannot extend it. ` +
-        "Long output keeps the last 50 KiB.",
+        keepsLast(truncate),
       // 描述只提当前确实提供的工具:搜索工具缺省不开,开了才指向 grep 与 glob。
       guidance: opts.search
         ? "Read files with the read tool and search with the grep and glob tools instead of cat, grep or find; use bash for builds, tests, git and other commands. " +
@@ -254,7 +258,7 @@ export function createPowerShellTool(
         "Run a PowerShell command; returns stdout and stderr combined. Each call starts a new PowerShell process in the configured working directory, " +
         "without the user profile; variables and location changes apply only to that call. " +
         `Default timeout ${defaultTimeout} s. Set the timeout parameter for a command that may run longer; a shell timeout wrapper cannot extend it. ` +
-        "Long output keeps the last 50 KiB.",
+        keepsLast(truncate),
       guidance:
         "Read files with the read tool; use powershell to search and for builds, tests, git and Windows-native commands. " +
         "Quote paths that contain spaces. The exit code is 0 when the last statement succeeded and 1 otherwise; end the command with exit $LASTEXITCODE to keep a native program's own code.",
@@ -469,6 +473,8 @@ function run(
     let tail = Buffer.alloc(0);
     // 保头的策略(编辑后的检查)另留开头的一个窗口:只留结尾时,第一条错误不在给模型的文字里。
     const keepsHead = limits.truncate.side === "head";
+    // 上限比缺省大时窗口跟着放大;更小时不缩,超出上限的部分仍按行说明范围。
+    const window = Math.max(PREVIEW_BYTES, limits.truncate.maxBytes ?? 0);
     let head = Buffer.alloc(0);
     let bytes = 0;
     let omitted = false;
@@ -577,13 +583,12 @@ function run(
       if (killed || captureError) return;
       try {
         limits.output?.write(d);
-        if (keepsHead && head.length < PREVIEW_BYTES)
-          head = Buffer.concat([head, d]).subarray(0, PREVIEW_BYTES);
+        if (keepsHead && head.length < window) head = Buffer.concat([head, d]).subarray(0, window);
         const combined = Buffer.concat([tail, d]);
         if (!limits.output && fullOutputError === undefined) {
           try {
             if (outputFd !== undefined) writeFileSync(outputFd, d);
-            else if (combined.length > PREVIEW_BYTES) {
+            else if (combined.length > window) {
               outputPath = join(mkdtempSync(join(tmpdir(), "kernel-bash-")), "output.txt");
               outputFd = openSync(outputPath, "w");
               writeFileSync(outputFd, combined);
@@ -599,8 +604,8 @@ function run(
             outputPath = undefined;
           }
         }
-        omitted ||= combined.length > PREVIEW_BYTES;
-        tail = combined.subarray(Math.max(0, combined.length - PREVIEW_BYTES));
+        omitted ||= combined.length > window;
+        tail = combined.subarray(Math.max(0, combined.length - window));
         bytes += d.length;
         if (shellExit) armIdle();
         limits.onPreview?.(tailText());
