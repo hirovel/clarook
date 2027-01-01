@@ -1,9 +1,9 @@
-import { eventTokens, messageTokens as tokensOf } from "../src/context.js";
-import type { ModelOperation, Usage } from "../src/events.js";
+import { estimateTokens, eventTokens, messageTokens as tokensOf } from "../src/context.js";
+import type { AgentEvent, ModelOperation, Usage } from "../src/events.js";
 import type { ImageInput } from "../src/images.js";
 import type { Message } from "../src/messages.js";
 import { SESSION_DIRECTORY_PREFIX } from "../src/session-directory.js";
-import type { RecordedToolContent } from "../src/tool-result.js";
+import { contentBlocks, type RecordedToolContent } from "../src/tool-result.js";
 import { c } from "./theme.js";
 import { hangLine } from "./tui-block.js";
 import { getCapabilities } from "./ui/capabilities.js";
@@ -57,7 +57,22 @@ export function messageTokens(m: Message): number {
   return tokensOf(m, { withReasoning: true });
 }
 
-export { eventTokens };
+/** 一次上下文编辑所改字段的原文大小;block 指工具结果里的第几块。 */
+export function originalTokens(target: AgentEvent, field: string, block?: number): number {
+  switch (target.type) {
+    case "assistant/message":
+      return estimateTokens(field === "reasoning" ? (target.reasoning ?? "") : target.text);
+    case "custom/message":
+    case "task/report":
+      return estimateTokens(target.text);
+    case "tool/result": {
+      const part = block === undefined ? undefined : contentBlocks(target.content)[block];
+      return part?.type === "text" ? estimateTokens(part.text) : eventTokens(target);
+    }
+    default:
+      return eventTokens(target);
+  }
+}
 
 /** 会话目录与环境事实那条消息。 */
 export function isEnvironmentMessage(m: Message): boolean {

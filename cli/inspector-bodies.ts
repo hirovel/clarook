@@ -1,9 +1,10 @@
-import { contentText, type RecordedToolContent } from "../src/tool-result.js";
 // 请求正文格式器:将输入、响应和已读取的证据转成内容块;选择与展开归正文浏览模块。
 
+import type { ToolCall } from "../src/events.js";
 import type { Message } from "../src/messages.js";
 import type { NativeWindow } from "../src/provider.js";
 import type { SystemPrompt } from "../src/system-prompt.js";
+import { contentText, type RecordedToolContent } from "../src/tool-result.js";
 import type { BodyBlock } from "./body-browser.js";
 import { compareInputs, textDifferenceLabel } from "./input-comparison.js";
 import {
@@ -46,7 +47,7 @@ function textBlock(
   };
 }
 
-export function recordingErrorBlock(error: string): BodyBlock {
+function recordingErrorBlock(error: string): BodyBlock {
   return textBlock("recording-error", "Recording unavailable or damaged", error);
 }
 
@@ -114,6 +115,94 @@ export function inputBlocks(
   }));
 }
 
+type Result = RequestRecord["results"][number];
+type Group = NonNullable<BodyBlock["group"]>;
+
+const outcome = (result: Pick<Result, "outcome" | "isError"> | undefined): string =>
+  !result
+    ? "result not recorded"
+    : result.outcome === "unknown"
+      ? "outcome unknown"
+      : result.isError
+        ? "error"
+        : "success";
+
+const argsRecord = (args: unknown): Record<string, unknown> | undefined =>
+  args && typeof args === "object" ? (args as Record<string, unknown>) : undefined;
+
+/** 同一调用的各块共用的标题:工具名加目标。只保留末两段目录,完整路径和命令仍在展开的参数原文中。 */
+function callGroup(call: ToolCall, previewArgs: unknown): Group {
+  const args = argsRecord(previewArgs);
+  const path = typeof args?.path === "string" ? args.path : undefined;
+  const target =
+    path !== undefined
+      ? path
+          .split(/[\\/]/)
+          .slice(-2)
+          .join(path.includes("\\") ? "\\" : "/")
+      : typeof args?.command === "string"
+        ? args.command
+        : "";
+  return {
+    id: call.id,
+    title: firstLine(visibleSourceText(`${call.name}${target ? ` · ${target}` : ""}`)),
+    ...(path !== undefined && {
+      compactTitle: firstLine(visibleSourceText(`${call.name} · ${path.split(/[\\/]/).at(-1)}`)),
+    }),
+  };
+}
+
+/** 一次调用在执行之前的几块:模型给的参数、准备好的参数、edit 与 write 要写成的内容。 */
+function callBlocks(
+  call: ToolCall,
+  group: Group,
+  prepared: NonNullable<RequestRecord["prepared"]>[number] | undefined,
+  result: Result | undefined,
+  executed: boolean,
+): BodyBlock[] {
+  const previewArgs = prepared ? prepared.args : call.args;
+  const args = argsRecord(previewArgs);
+  const names = (value: Record<string, unknown> | undefined) =>
+    Object.keys(value ?? {}).join(" · ") || "(no arguments)";
+  const model = textBlock(
+    `call-${call.id}`,
+    "Model arguments",
+    JSON.stringify(call.args, null, 2),
+    `${call.id} · original model request${prepared ? "" : " · No preparation fact recorded"}${executed ? "" : " · No execution fact recorded"}`,
+  );
+  // 缺失说明先于规模和调用ID,窄屏截短也不能把它隐藏。
+  if (!result) model.meta = `result not recorded · ${model.meta}`;
+  const blocks: BodyBlock[] = [{ ...model, group, preview: names(argsRecord(call.args)) }];
+  if (prepared)
+    blocks.push({
+      ...textBlock(
+        `prepared-${call.id}`,
+        "Prepared arguments",
+        JSON.stringify(prepared.args, null, 2),
+        `${call.id} · prepared; execution not implied`,
+      ),
+      group,
+      preview: names(args),
+    });
+  const edits = call.name === "edit" ? editPreviewItems(previewArgs) : [];
+  const edit = edits.length > 0;
+  const write = call.name === "write" && typeof args?.content === "string";
+  if (edit || write)
+    blocks.push({
+      id: `change-${call.id}`,
+      group,
+      title: `${edit ? (prepared ? "Prepared replacement" : "Requested replacement") : prepared ? "Prepared file content" : "Submitted file content"} · ${outcome(result)}`,
+      meta: edit
+        ? `Parameter preview · ${plural(edits.length, "edit")} · not a full-file diff`
+        : "Previous file content not recorded · not a full-file diff",
+      preview: `${K.enter} to inspect · complete parameters in ${prepared ? "Prepared arguments" : "Model arguments"}`,
+      version: prepared ?? call,
+      // 从已记录参数按需排版,不读当前文件,不把预览误作真实文件快照。
+      lines: () => toolCallDetail(call.name, previewArgs, "full").split("\n").filter(Boolean),
+    });
+  return blocks;
+}
+
 export function receivedBlocks(rec: RequestRecord, saved?: RequestRecording): BodyBlock[] {
   const blocks: BodyBlock[] = [];
   if (rec.error) {
@@ -159,16 +248,6 @@ export function receivedBlocks(rec: RequestRecord, saved?: RequestRecording): Bo
   const executions = new Map(
     (rec.executions ?? []).map((execution) => [execution.event.callId, execution]),
   );
-  const outcome = (
-    result: Pick<RequestRecord["results"][number], "outcome" | "isError"> | undefined,
-  ) =>
-    !result
-      ? "result not recorded"
-      : result.outcome === "unknown"
-        ? "outcome unknown"
-        : result.isError
-          ? "error"
-          : "success";
   const addOriginal = (
     output: NonNullable<RequestRecording["outputs"]>[number],
     group?: BodyBlock["group"],
@@ -247,82 +326,9 @@ export function receivedBlocks(rec: RequestRecord, saved?: RequestRecording): Bo
         input.callId === call.id &&
         input.name === call.name,
     );
-    const previewArgs = prepared ? prepared.args : call.args;
-    const modelArgs =
-      call.args && typeof call.args === "object"
-        ? (call.args as Record<string, unknown>)
-        : undefined;
-    const args =
-      previewArgs && typeof previewArgs === "object"
-        ? (previewArgs as Record<string, unknown>)
-        : undefined;
-    const target =
-      typeof args?.path === "string"
-        ? args.path
-        : typeof args?.command === "string"
-          ? args.command
-          : "";
-    // 摘要只保留末两段目录,完整路径和命令仍在展开的参数原文中。
-    const displayTarget =
-      typeof args?.path === "string"
-        ? args.path
-            .split(/[\\/]/)
-            .slice(-2)
-            .join(args.path.includes("\\") ? "\\" : "/")
-        : target;
-    const group = {
-      id: call.id,
-      title: firstLine(
-        visibleSourceText(`${call.name}${displayTarget ? ` · ${displayTarget}` : ""}`),
-      ),
-      ...(typeof args?.path === "string" && {
-        compactTitle: firstLine(
-          visibleSourceText(`${call.name} · ${args.path.split(/[\\/]/).at(-1)}`),
-        ),
-      }),
-    };
-    const block = textBlock(
-      `call-${call.id}`,
-      "Model arguments",
-      JSON.stringify(call.args, null, 2),
-      `${call.id} · original model request${prepared ? "" : " · No preparation fact recorded"}${executions.get(call.id)?.event.name === call.name ? "" : " · No execution fact recorded"}`,
-    );
-    // 缺失说明先于规模和调用ID,窄屏截短也不能把它隐藏。
-    if (!results.has(call.id)) block.meta = `result not recorded · ${block.meta}`;
-    blocks.push({
-      ...block,
-      group,
-      preview: Object.keys(modelArgs ?? {}).join(" · ") || "(no arguments)",
-    });
-    if (prepared)
-      blocks.push({
-        ...textBlock(
-          `prepared-${call.id}`,
-          "Prepared arguments",
-          JSON.stringify(prepared.args, null, 2),
-          `${call.id} · prepared; execution not implied`,
-        ),
-        group,
-        preview: Object.keys(args ?? {}).join(" · ") || "(no arguments)",
-      });
-    const edits = call.name === "edit" ? editPreviewItems(previewArgs) : [];
-    const edit = edits.length > 0;
-    const write = call.name === "write" && typeof args?.content === "string";
-    if (edit || write) {
-      const state = outcome(results.get(call.id));
-      blocks.push({
-        id: `change-${call.id}`,
-        group,
-        title: `${edit ? (prepared ? "Prepared replacement" : "Requested replacement") : prepared ? "Prepared file content" : "Submitted file content"} · ${state}`,
-        meta: edit
-          ? `Parameter preview · ${plural(edits.length, "edit")} · not a full-file diff`
-          : "Previous file content not recorded · not a full-file diff",
-        preview: `${K.enter} to inspect · complete parameters in ${prepared ? "Prepared arguments" : "Model arguments"}`,
-        version: prepared ?? call,
-        // 从已记录参数按需排版,不读当前文件,不把预览误作真实文件快照。
-        lines: () => toolCallDetail(call.name, previewArgs, "full").split("\n").filter(Boolean),
-      });
-    }
+    const group = callGroup(call, prepared ? prepared.args : call.args);
+    const executed = executions.get(call.id)?.event.name === call.name;
+    blocks.push(...callBlocks(call, group, prepared, results.get(call.id), executed));
     addEvidence(call.id, group, call.name);
   }
   // 记录不完整时仍显示未匹配证据,不因缺少对应调用而删掉结果。

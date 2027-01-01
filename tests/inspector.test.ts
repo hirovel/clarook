@@ -15,7 +15,12 @@ import {
 } from "../cli/inspector-compactions.js";
 import { eventSummary, projectionLines } from "../cli/inspector-events.js";
 import { cacheUsageLines, cutAtWord, fmtMs, fmtTok } from "../cli/inspector-format.js";
-import { collectRequests, messageBodyLines, requestUsage } from "../cli/inspector-requests.js";
+import {
+  collectRequests,
+  eventLines,
+  messageBodyLines,
+  requestUsage,
+} from "../cli/inspector-requests.js";
 import { type RequestRecording, readRequestRecording } from "../cli/session-records.js";
 import { timelineLines, timelineSummary, turnStarts, turnTimeline } from "../cli/timeline.js";
 import { unusedDefinitions } from "../cli/unused-definitions.js";
@@ -1192,6 +1197,12 @@ describe("请求检视器", () => {
     expect(text()).toContain("Native window");
     insp.handleInput("\r");
     expect(text()).toContain("full canonical input");
+    // 事件页与投影页照内核的规则:原生窗口同样替换掉这一段,不写成还在发送。
+    const page = (i: number) => projectionLines(log.events, i).map(stripAnsi).join("\n");
+    expect(page(1)).toContain("covered");
+    expect(page(1)).toContain("compaction #3 · replaced by its native window");
+    expect(page(3)).toContain("Its native window replaces events #1 to #1");
+    expect(eventLines(log.events, 1).map(stripAnsi)[0]).toContain("replaced by the native window");
     const replacement = collectCompactions(log.events)[0];
     if (!replacement) throw new Error("应有原生替换记录");
     expect(stripAnsi(compactionLines(log.events, replacement, 3).join("\n"))).toContain(
@@ -1362,6 +1373,12 @@ describe("请求检视器", () => {
     expect(render()).not.toContain("Cannot reconstruct");
     live.handleInput("6");
     expect(render()).toContain("No HTTP response captured");
+    // 记录出错时错误块只有一块,光标能往下移过它。
+    trace.error = "Recording gap";
+    expect(render().match(/\[[+−]\] Recording unavailable/g)).toHaveLength(1);
+    live.handleInput("\x1b[B");
+    expect(render()).toContain("Selected · No HTTP response captured");
+    trace.error = undefined;
     trace.attempts?.push({ n: 1, state: "unfinished", response: "data: live-chunk" });
     expect(render()).toContain("data: live-chunk");
     // 翻页后正文块的标题已经滚出视口,固定头仍需说明 Enter 操作谁。

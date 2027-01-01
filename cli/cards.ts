@@ -96,7 +96,7 @@ export function predictedCache(
   return tokensOf(messages, keep);
 }
 
-export type MessageState = "same" | "new" | "edited" | "summary" | "cleared";
+type MessageState = "same" | "new" | "edited" | "summary" | "cleared";
 
 /** 每条消息相对上一次请求的状态与编号(有来历时是事件号,否则是投影序号)。 */
 export type MessageMark = { idx: number; state: MessageState };
@@ -280,7 +280,7 @@ export function cacheNote(u: Usage, predicted: number | undefined): string | und
 }
 
 /** 思考块的种类说明:全文与摘要必须让人一眼分清,这决定了它能不能被编辑来引导模型。 */
-export function thinkingKind(kind: "full" | "summary" | undefined): string {
+function thinkingKind(kind: "full" | "summary" | undefined): string {
   if (kind === "summary")
     return "summary · the model reads the opaque block, editing this has no effect";
   if (kind === "full") return "full · echoed back next turn · editable with /edit N reasoning";

@@ -72,6 +72,7 @@ type Mode =
     }
   | { kind: "presets" }
   | { kind: "presetReview"; name: string; values: Preset; offset: number };
+type ModeOf<K extends Mode["kind"]> = Extract<Mode, { kind: K }>;
 
 type Row = {
   title: string;
@@ -91,6 +92,20 @@ export type SetupViewDeps = {
   onClose(): void;
   onChange(): void;
 };
+
+/** 设置页与管线图共用:两种保存范围的标签,当前的一个高亮。 */
+export const scopeTabs = (scope: SetupScope): string[] => [
+  scope === "session" ? selectedText("[This session]") : c.muted("This session"),
+  scope === "defaults" ? selectedText("[Saved defaults]") : c.muted("Saved defaults"),
+];
+
+/** 设置页与管线图共用:一次改动的结果,最多三行。 */
+export function noticeLines(notice: SettingChange | undefined, width: number): string[] {
+  if (!notice) return [];
+  return wrapTextWithAnsi(`${notice.ok ? "✓" : "!"} ${notice.message}`, width)
+    .slice(0, 3)
+    .map(notice.ok ? c.muted : c.danger);
+}
 
 export class SetupView implements Component {
   private scope: SetupScope = "session";
@@ -247,213 +262,250 @@ export class SetupView implements Component {
   }
 
   private rows(): Row[] {
-    const { ctx } = this.deps;
     const m = this.mode;
-    if (m.kind === "references")
-      return COMPACTION_REFERENCES.map((reference) => ({
-        title: reference.label,
-        value: this.currentReference()?.id === reference.id ? "Current" : "",
-        note: reference.summary,
-        run: () => {
-          void this.run(async () => {
-            const result = await changeCompactionReference(ctx, reference.values, this.scope);
-            if (result.ok) {
-              this.mode = { kind: "browse" };
-              this.index = this.returnIndex;
-            }
-            return result;
-          });
-        },
-      }));
-    if (m.kind === "choices")
-      return m.items.map((item) => ({
-        title: item.label,
-        value: sameSetting(item.value, this.read(m.def))
-          ? this.scope === "session"
-            ? "Current"
-            : "Saved"
-          : sameSetting(item.value, m.def.builtin)
-            ? "Recommended"
-            : "",
-        ...(item.note && { note: item.note }),
-        run: () => {
-          void this.commit(m.def, item.value, true);
-        },
-      }));
-    if (m.kind === "members") {
-      const current = this.read(m.def);
-      const skillRange = m.def.key === "prompt.skills.include";
-      const sourceRange = m.def.key === "prompt.skills.sources";
-      const rows: Row[] = m.names.map((name) => {
-        const skill = skillRange ? ctx.skills.find((s) => s.name === name) : undefined;
-        const manualOnly = skill?.disableModelInvocation;
-        const all = skillRange && name === "";
-        const listed =
-          (skillRange && current === "all") || (Array.isArray(current) && current.includes(name));
-        const enabled = m.def.key === "tools.disable" ? !listed : listed;
-        return {
-          title: all
-            ? "All (including new skills)"
-            : m.def.key === "statusWidgets"
-              ? (STATUS_WIDGETS.find((widget) => widget.id === name)?.name ?? name)
-              : name,
-          value: sourceRange
-            ? (current as Record<string, string> | undefined)?.[name] === "on"
-              ? "Enabled [x]"
-              : "Disabled [ ]"
-            : m.def.type === "map"
-              ? ((current as Record<string, string> | undefined)?.[name] ?? "head")
-              : manualOnly
-                ? "Manual only"
-                : all
-                  ? current === "all"
-                    ? "[x]"
-                    : "[ ]"
-                  : m.def.key === "statusWidgets"
-                    ? enabled
-                      ? "Shown [x]"
-                      : "Hidden [ ]"
-                    : enabled
-                      ? "Enabled [x]"
-                      : "Disabled [ ]",
-          ...(skillRange && { note: this.skillNote(name) }),
-          ...(m.def.key === "statusWidgets" && {
-            note: STATUS_WIDGETS.find((widget) => widget.id === name)?.note ?? "Status reading",
-          }),
-          run: () => {
-            if (manualOnly) {
-              this.notice = {
-                ok: false,
-                message: "This skill is marked manual-only. Use /name to invoke it.",
-              };
-              return;
-            }
-            if (all) {
-              void this.commit(m.def, current === "all" ? [] : "all", false);
-              return;
-            }
-            if (m.def.type === "map") {
-              const values = m.def.values?.map((v) => v.label) ?? [];
-              const old =
-                (current as Record<string, string> | undefined)?.[name] ??
-                (sourceRange ? "off" : "head");
-              void this.commit(
-                m.def,
-                {
-                  ...((current as Record<string, string>) ?? {}),
-                  [name]: values[(values.indexOf(old) + 1) % values.length],
-                },
-                false,
-              );
-            } else {
-              const old =
-                skillRange && current === "all"
-                  ? ctx.skills.filter((s) => !s.disableModelInvocation).map((s) => s.name)
-                  : ((current as string[] | undefined) ?? []);
-              const next = listed ? old.filter((v) => v !== name) : [...old, name];
-              // 保持用户既有的段顺序;重新启用的段追加到尾部。空列表就是空列表,不能恢复成缺省全开。
-              void this.commit(m.def, next, false);
-            }
-          },
-        };
-      });
-      if (sourceRange)
-        rows.push({
-          title: "Add directory",
-          value: "+",
-          run: () => this.startText("source", m.def),
+    switch (m.kind) {
+      case "references":
+        return this.referenceRows();
+      case "choices":
+        return this.choiceRows(m);
+      case "members":
+        return this.memberRows(m);
+      case "presets":
+        return this.presetRows();
+      case "presetReview":
+      case "restore":
+        return this.confirmRows(m);
+      case "text":
+      case "info":
+        return [];
+      case "browse": {
+        if (this.searching || this.query) return this.searchRows();
+        if (this.section === undefined) return this.homeRows();
+        const section = SETUP_SECTIONS[this.section];
+        return section ? this.sectionRows(section) : [];
+      }
+    }
+  }
+
+  private referenceRows(): Row[] {
+    return COMPACTION_REFERENCES.map((reference) => ({
+      title: reference.label,
+      value: this.currentReference()?.id === reference.id ? "Current" : "",
+      note: reference.summary,
+      run: () => {
+        void this.run(async () => {
+          const result = await changeCompactionReference(
+            this.deps.ctx,
+            reference.values,
+            this.scope,
+          );
+          if (result.ok) {
+            this.mode = { kind: "browse" };
+            this.index = this.returnIndex;
+          }
+          return result;
         });
-      return rows;
-    }
-    if (m.kind === "presets")
-      return [
-        {
-          title: "Recommended",
-          value: "Built-in starting point",
-          run: () => this.reviewPreset("recommended", defaultPreset()),
-        },
-        ...(ctx.deps.settings?.listPresets?.() ?? []).map((p) => ({
-          title: p.name,
-          value: "Custom preset",
-          run: () => this.reviewPreset(p.name, p.values),
-        })),
-      ];
-    if (m.kind === "presetReview" || m.kind === "restore")
-      return [
-        {
-          title: m.kind === "restore" ? "Restore recommended value" : "Use for saved defaults",
-          run: () => {
-            if (m.kind === "restore")
-              void this.commit(m.def, structuredClone(m.def.builtin), true, true);
-            else
-              void this.run(async () => {
-                if (!ctx.deps.settings?.usePreset)
-                  throw new Error("Loading presets is not available here.");
-                await ctx.deps.settings.usePreset(m.name);
-                this.scope = "defaults";
-                this.mode = { kind: "browse" };
-                this.section = undefined;
-                this.index = 0;
-                return {
-                  ok: true,
-                  message: `${m.name} saved as defaults. Restart to use it; this session is unchanged. Explicit flags and --preset still take priority.`,
-                };
-              });
-          },
-        },
-      ];
-    if (m.kind === "text") return [];
-    if (m.kind === "info") return [];
-    if (this.searching || this.query) {
-      const terms = this.query.toLowerCase().split(/\s+/).filter(Boolean);
-      return [
-        ...PRESET_SETTINGS.filter((def) =>
-          terms.every((term) =>
-            `${def.key} ${setupGuide(def).title} ${def.note}`.toLowerCase().includes(term),
-          ),
-        ).map((def) => this.settingRow(def)),
-        ...this.mcpRows().filter((row) =>
-          terms.every((term) => `${row.title} ${row.note}`.toLowerCase().includes(term)),
-        ),
-      ];
-    }
-    if (this.section === undefined)
-      return [
-        ...SETUP_SECTIONS.map((section, i) => ({
-          title: section.title,
-          value: this.summary(i),
-          note: section.description,
-          run: () => {
-            this.section = i;
-            this.index = 0;
-          },
-        })),
-        ...(this.deps.pipeline
-          ? [
+      },
+    }));
+  }
+
+  private choiceRows(m: ModeOf<"choices">): Row[] {
+    return m.items.map((item) => ({
+      title: item.label,
+      value: sameSetting(item.value, this.read(m.def))
+        ? this.scope === "session"
+          ? "Current"
+          : "Saved"
+        : sameSetting(item.value, m.def.builtin)
+          ? "Recommended"
+          : "",
+      ...(item.note && { note: item.note }),
+      run: () => {
+        void this.commit(m.def, item.value, true);
+      },
+    }));
+  }
+
+  /** 清单类设置的各项:工具、段、技能范围与来源、状态栏部件、服务器、模型。 */
+  private memberRows(m: ModeOf<"members">): Row[] {
+    const current = this.read(m.def);
+    const skillRange = m.def.key === "prompt.skills.include";
+    const sourceRange = m.def.key === "prompt.skills.sources";
+    const rows: Row[] = m.names.map((name) => {
+      const skill = skillRange ? this.deps.ctx.skills.find((s) => s.name === name) : undefined;
+      const manualOnly = skill?.disableModelInvocation;
+      const all = skillRange && name === "";
+      const listed =
+        (skillRange && current === "all") || (Array.isArray(current) && current.includes(name));
+      const enabled = m.def.key === "tools.disable" ? !listed : listed;
+      return {
+        title: all
+          ? "All (including new skills)"
+          : m.def.key === "statusWidgets"
+            ? (STATUS_WIDGETS.find((widget) => widget.id === name)?.name ?? name)
+            : name,
+        value: sourceRange
+          ? (current as Record<string, string> | undefined)?.[name] === "on"
+            ? "Enabled [x]"
+            : "Disabled [ ]"
+          : m.def.type === "map"
+            ? ((current as Record<string, string> | undefined)?.[name] ?? "head")
+            : manualOnly
+              ? "Manual only"
+              : all
+                ? current === "all"
+                  ? "[x]"
+                  : "[ ]"
+                : m.def.key === "statusWidgets"
+                  ? enabled
+                    ? "Shown [x]"
+                    : "Hidden [ ]"
+                  : enabled
+                    ? "Enabled [x]"
+                    : "Disabled [ ]",
+        ...(skillRange && { note: this.skillNote(name) }),
+        ...(m.def.key === "statusWidgets" && {
+          note: STATUS_WIDGETS.find((widget) => widget.id === name)?.note ?? "Status reading",
+        }),
+        run: () => {
+          if (manualOnly) {
+            this.notice = {
+              ok: false,
+              message: "This skill is marked manual-only. Use /name to invoke it.",
+            };
+            return;
+          }
+          if (all) {
+            void this.commit(m.def, current === "all" ? [] : "all", false);
+            return;
+          }
+          if (m.def.type === "map") {
+            const values = m.def.values?.map((v) => v.label) ?? [];
+            const old =
+              (current as Record<string, string> | undefined)?.[name] ??
+              (sourceRange ? "off" : "head");
+            void this.commit(
+              m.def,
               {
-                title: "Pipeline view",
-                value: "Stages in execution order · swap parts",
-                note: "The same settings arranged by where they act in a turn. Choose parts there; edit numbers and text here.",
-                run: () => this.deps.pipeline?.(),
+                ...((current as Record<string, string>) ?? {}),
+                [name]: values[(values.indexOf(old) + 1) % values.length],
               },
-            ]
-          : []),
-        {
-          title: "Save as preset",
-          value: this.scope === "session" ? "From this session" : "From saved defaults",
-          run: () => this.startText("save"),
+              false,
+            );
+          } else {
+            const old =
+              skillRange && current === "all"
+                ? this.deps.ctx.skills.filter((s) => !s.disableModelInvocation).map((s) => s.name)
+                : ((current as string[] | undefined) ?? []);
+            const next = listed ? old.filter((v) => v !== name) : [...old, name];
+            // 保持用户既有的段顺序;重新启用的段追加到尾部。空列表就是空列表,不能恢复成缺省全开。
+            void this.commit(m.def, next, false);
+          }
         },
-        {
-          title: "Load preset",
-          value: "For future starts",
-          run: () => {
-            this.mode = { kind: "presets" };
-            this.index = 0;
-          },
+      };
+    });
+    if (sourceRange)
+      rows.push({
+        title: "Add directory",
+        value: "+",
+        run: () => this.startText("source", m.def),
+      });
+    return rows;
+  }
+
+  private presetRows(): Row[] {
+    return [
+      {
+        title: "Recommended",
+        value: "Built-in starting point",
+        run: () => this.reviewPreset("recommended", defaultPreset()),
+      },
+      ...(this.deps.ctx.deps.settings?.listPresets?.() ?? []).map((p) => ({
+        title: p.name,
+        value: "Custom preset",
+        run: () => this.reviewPreset(p.name, p.values),
+      })),
+    ];
+  }
+
+  private confirmRows(m: ModeOf<"presetReview"> | ModeOf<"restore">): Row[] {
+    return [
+      {
+        title: m.kind === "restore" ? "Restore recommended value" : "Use for saved defaults",
+        run: () => {
+          if (m.kind === "restore")
+            void this.commit(m.def, structuredClone(m.def.builtin), true, true);
+          else
+            void this.run(async () => {
+              if (!this.deps.ctx.deps.settings?.usePreset)
+                throw new Error("Loading presets is not available here.");
+              await this.deps.ctx.deps.settings.usePreset(m.name);
+              this.scope = "defaults";
+              this.mode = { kind: "browse" };
+              this.section = undefined;
+              this.index = 0;
+              return {
+                ok: true,
+                message: `${m.name} saved as defaults. Restart to use it; this session is unchanged. Explicit flags and --preset still take priority.`,
+              };
+            });
         },
-      ];
-    const section = SETUP_SECTIONS[this.section];
-    if (!section) return [];
+      },
+    ];
+  }
+
+  private searchRows(): Row[] {
+    const terms = this.query.toLowerCase().split(/\s+/).filter(Boolean);
+    return [
+      ...PRESET_SETTINGS.filter((def) =>
+        terms.every((term) =>
+          `${def.key} ${setupGuide(def).title} ${def.note}`.toLowerCase().includes(term),
+        ),
+      ).map((def) => this.settingRow(def)),
+      ...this.mcpRows().filter((row) =>
+        terms.every((term) => `${row.title} ${row.note}`.toLowerCase().includes(term)),
+      ),
+    ];
+  }
+
+  private homeRows(): Row[] {
+    return [
+      ...SETUP_SECTIONS.map((section, i) => ({
+        title: section.title,
+        value: this.summary(i),
+        note: section.description,
+        run: () => {
+          this.section = i;
+          this.index = 0;
+        },
+      })),
+      ...(this.deps.pipeline
+        ? [
+            {
+              title: "Pipeline view",
+              value: "Stages in execution order · swap parts",
+              note: "The same settings arranged by where they act in a turn. Choose parts there; edit numbers and text here.",
+              run: () => this.deps.pipeline?.(),
+            },
+          ]
+        : []),
+      {
+        title: "Save as preset",
+        value: this.scope === "session" ? "From this session" : "From saved defaults",
+        run: () => this.startText("save"),
+      },
+      {
+        title: "Load preset",
+        value: "For future starts",
+        run: () => {
+          this.mode = { kind: "presets" };
+          this.index = 0;
+        },
+      },
+    ];
+  }
+
+  private sectionRows(section: (typeof SETUP_SECTIONS)[number]): Row[] {
     return [
       ...(section.id === "context"
         ? [
@@ -747,6 +799,46 @@ export class SetupView implements Component {
     });
   }
 
+  /** Esc 退一层:说明页、文字输入、子页、搜索、分组,最后关闭。 */
+  private back(): void {
+    const m = this.mode;
+    this.notice = undefined;
+    if (m.kind === "info") {
+      this.mode = m.from;
+      this.index = m.index;
+    } else if (m.kind === "text" && m.purpose === "source" && m.def) {
+      this.mode = { kind: "members", def: m.def, names: this.sourceNames(m.def) };
+      this.index = this.sourceNames(m.def).length;
+    } else if (m.kind !== "browse") {
+      this.mode = { kind: "browse" };
+      this.index = this.returnIndex;
+    } else if (this.searching || this.query) {
+      this.searching = false;
+      this.query = "";
+      this.index = 0;
+    } else if (this.section !== undefined) {
+      this.index = this.section;
+      this.section = undefined;
+    } else this.deps.onClose();
+  }
+
+  private removeSource(m: ModeOf<"members">): void {
+    const name = m.names[this.index];
+    if (name && !Object.hasOwn(DEFAULT_SKILL_SOURCES, name)) {
+      const next = { ...((this.read(m.def) ?? {}) as Record<string, string>) };
+      delete next[name];
+      void this.run(async () => {
+        const result = await this.deps.set(m.def, next, this.scope);
+        if (result.ok) m.names = this.sourceNames(m.def);
+        return result;
+      });
+    } else
+      this.notice = {
+        ok: false,
+        message: "Built-in sources can be disabled. Only custom directories can be removed.",
+      };
+  }
+
   handleInput(data: string): void {
     if (this.busy) return;
     const m = this.mode;
@@ -780,24 +872,7 @@ export class SetupView implements Component {
     )
       this.action = undefined;
     if (pressed(data, "tui.select.cancel")) {
-      this.notice = undefined;
-      if (m.kind === "info") {
-        this.mode = m.from;
-        this.index = m.index;
-      } else if (m.kind === "text" && m.purpose === "source" && m.def) {
-        this.mode = { kind: "members", def: m.def, names: this.sourceNames(m.def) };
-        this.index = this.sourceNames(m.def).length;
-      } else if (m.kind !== "browse") {
-        this.mode = { kind: "browse" };
-        this.index = this.returnIndex;
-      } else if (this.searching || this.query) {
-        this.searching = false;
-        this.query = "";
-        this.index = 0;
-      } else if (this.section !== undefined) {
-        this.index = this.section;
-        this.section = undefined;
-      } else this.deps.onClose();
+      this.back();
       this.deps.onChange();
       return;
     }
@@ -815,20 +890,7 @@ export class SetupView implements Component {
       m.def.key === "prompt.skills.sources" &&
       pressed(data, "app.list.remove")
     ) {
-      const name = m.names[this.index];
-      if (name && !Object.hasOwn(DEFAULT_SKILL_SOURCES, name)) {
-        const next = { ...((this.read(m.def) ?? {}) as Record<string, string>) };
-        delete next[name];
-        void this.run(async () => {
-          const result = await this.deps.set(m.def, next, this.scope);
-          if (result.ok) m.names = this.sourceNames(m.def);
-          return result;
-        });
-      } else
-        this.notice = {
-          ok: false,
-          message: "Built-in sources can be disabled. Only custom directories can be removed.",
-        };
+      this.removeSource(m);
       this.deps.onChange();
       return;
     }
@@ -946,172 +1008,212 @@ export class SetupView implements Component {
     ];
   }
 
-  private detail(row: Row | undefined, compact = false, previewWidth = 70): string[] {
+  private referenceDetail(reference: (typeof COMPACTION_REFERENCES)[number]): string[] {
+    return [
+      c.bold(c.text(reference.label)),
+      c.notice(reference.summary),
+      "",
+      ...Object.entries(reference.values).map(([key, value]) => {
+        const def = settingDef(key);
+        return c.muted(
+          `${def ? setupGuide(def).title : key}: ${def ? setupValue(def, value) : String(value)}`,
+        );
+      }),
+      "",
+      c.notice(
+        this.scope === "defaults"
+          ? "Applies to saved defaults only; current session stays unchanged."
+          : "Applies while idle, to the next compaction check. No request sent.",
+      ),
+      c.muted("You can change each part afterwards. Original history stays available."),
+      ...this.templateDetail(
+        reference.values.compactionPrompt,
+        undefined,
+        reference.values.compaction,
+      ),
+      "",
+      c.bold(c.text("Reference and differences")),
+      ...(reference.source ? [c.subtle(reference.source)] : []),
+      ...reference.differences.map((line) => c.muted(line)),
+    ];
+  }
+
+  private serverDetail(row: Row): string[] {
+    return [
+      c.bold(c.text(row.title)),
+      "",
+      c.muted(row.note ?? ""),
+      "",
+      c.notice("Saved to the original server source, separately from defaults."),
+      c.muted(
+        "Project changes require review before activation. Extension-owned declarations and startup-flag overrides are read only.",
+      ),
+      "",
+      c.subtle(
+        `${K.enter} opens the source-aware MCP editor. Declarations apply from the next request.`,
+      ),
+    ];
+  }
+
+  /** 技能设置的说明:目录放在哪、指令何时进入对话。 */
+  private skillPlacement(def: SettingDef): string[] {
+    return !def.key.startsWith("prompt.skills.")
+      ? []
+      : def.key === "prompt.skills.sources"
+        ? [
+            "Discovery: manual commands and automatic catalogs.",
+            "Already loaded instructions stay in history.",
+          ]
+        : setupRead(this.deps.ctx, settingDef("prompt.skills.mode") as SettingDef, this.scope) !==
+            "auto"
+          ? [
+              "Manual mode: no catalog added; range inactive.",
+              "/name sends instructions + request as a user message.",
+            ]
+          : setupRead(this.deps.ctx, settingDef("prompt.skills.load") as SettingDef, this.scope) ===
+              "tool"
+            ? [
+                "Catalog target: skill tool definition, not system.",
+                "Names + descriptions; instructions arrive in its result.",
+              ]
+            : [
+                "Catalog target: system prompt / Skills section.",
+                "Names + descriptions + paths; instructions arrive in a read result.",
+              ];
+  }
+
+  private memberNote(def: SettingDef, name: string): string | undefined {
+    return def.key === "prompt.skills.include"
+      ? this.skillNote(name)
+      : def.key === "prompt.skills.sources"
+        ? this.sourceNote(def, name)
+        : def.key === "statusWidgets"
+          ? STATUS_WIDGETS.find((widget) => widget.id === name)?.note
+          : undefined;
+  }
+
+  /** 状态栏的实际样子;style 缺省时用现值。 */
+  private statusPreview(style: unknown, width: number): string[] {
+    const { ctx } = this.deps;
+    return [
+      c.bold(c.notice("Live preview")),
+      ...ctx.status.render(width, {
+        style: (style ??
+          setupRead(ctx, settingDef("statusStyle") as SettingDef, this.scope)) as StatusStyle,
+        widgets: setupRead(ctx, settingDef("statusWidgets") as SettingDef, this.scope) as string[],
+      }),
+      c.subtle("─".repeat(Math.max(0, Math.min(30, width - 2)))),
+    ];
+  }
+
+  private settingDetail(def: SettingDef, compact: boolean, previewWidth: number): string[] {
+    const { ctx } = this.deps;
+    const m = this.mode;
+    const browsing = m.kind === "info" ? m.from : m;
+    const index = m.kind === "info" ? m.index : this.index;
+    const guide = setupGuide(def);
+    const current = setupRead(ctx, def, "session");
+    const saved = setupRead(ctx, def, "defaults");
+    const choice = browsing.kind === "choices" ? browsing.items[index] : undefined;
+    const memberName = browsing.kind === "members" ? browsing.names[index] : undefined;
+    const member =
+      memberName === ""
+        ? "All (including new skills)"
+        : def.key === "statusWidgets"
+          ? (STATUS_WIDGETS.find((widget) => widget.id === memberName)?.name ?? memberName)
+          : memberName;
+    const memberNote = memberName === undefined ? undefined : this.memberNote(def, memberName);
+    const valueText = (value: unknown) => {
+      const label = setupValue(def, value);
+      const raw = formatSetting(def, value);
+      return compact || label === raw ? label : `${label} (${raw})`;
+    };
+    const state = [
+      c.muted(`Current: ${valueText(current)}`),
+      c.muted(`Saved default: ${valueText(saved)}`),
+    ];
+    // 完整说明与紧凑预览使用同一候选;进入详情只保存临时导航位置。
+    return [
+      ...(choice
+        ? [
+            c.bold(c.notice("Highlighted choice")),
+            c.text(choice.label),
+            c.muted(choice.note ?? guide.effect),
+          ]
+        : member
+          ? [c.bold(c.notice("Highlighted item")), c.text(member)]
+          : [c.bold(c.text(guide.title))]),
+      ...(!choice && !member ? state : []),
+      ...this.skillPlacement(def).map((line) => c.notice(line)),
+      ...(memberNote ? [c.muted(memberNote)] : []),
+      ...(def.key === "statusStyle" || def.key === "statusWidgets"
+        ? this.statusPreview(def.key === "statusStyle" ? choice?.value : undefined, previewWidth)
+        : []),
+      ...(def.key === "compactionPrompt"
+        ? this.templateDetail(
+            String(choice?.value ?? this.read(def)),
+            m.kind === "info" ? m.promptText : undefined,
+          )
+        : []),
+      c.notice(`Applies: ${settingTiming(ctx, def, this.scope)}`),
+      ...(choice || member ? [c.subtle("── Current state ──"), ...state] : []),
+      ...(!compact
+        ? [
+            "",
+            c.subtle(`Current value: ${sourceOf(ctx, def, current)}`),
+            c.subtle(`Key: ${def.key}`),
+            "",
+            c.bold(c.text("Effect & tradeoff")),
+            c.muted(guide.effect),
+            "",
+            c.muted(`Recommended: ${setupValue(def, def.builtin)}`),
+            c.subtle(guide.reason),
+            ...(guide.example ? ["", c.bold(c.text("Example")), c.muted(guide.example)] : []),
+          ]
+        : choice
+          ? []
+          : ["", c.muted(guide.effect)]),
+    ];
+  }
+
+  private presetReviewDetail(m: ModeOf<"presetReview">): string[] {
+    const { ctx } = this.deps;
+    const target = (def: SettingDef) =>
+      configuredValue(def, m.values) ??
+      (def.key === "model" ? ctx.deps.settings?.defaultModel?.() : undefined);
+    const changed = PRESET_SETTINGS.filter(
+      (def) => !sameSetting(setupRead(ctx, def, "defaults"), target(def)),
+    );
+    let additional = m.values;
+    for (const def of PRESET_SETTINGS) additional = setSetting(additional, def.key, undefined);
+    return [
+      c.bold(c.text(`Load ${m.name}`)),
+      "",
+      c.muted(`${changed.length} registered settings differ from saved defaults.`),
+      c.muted(
+        "Replaces registered defaults with this preset over the built-in starting values. Other saved configuration is retained. This session stays unchanged.",
+      ),
+      "",
+      ...changed.map((def) => c.muted(`${setupGuide(def).title}: ${setupValue(def, target(def))}`)),
+      ...(Object.keys(additional).length
+        ? ["", c.muted(`Additional preset configuration: ${JSON.stringify(additional)}`)]
+        : []),
+      "",
+      c.subtle("Restart to use it. Explicit flags and --preset still take priority."),
+    ];
+  }
+
+  private detail(row: Row | undefined, compact: boolean, previewWidth: number): string[] {
     const m = this.mode;
     const { ctx } = this.deps;
     const browsing = m.kind === "info" ? m.from : m;
-    const index = m.kind === "info" ? m.index : this.index;
     if (browsing.kind === "references") {
-      const reference = COMPACTION_REFERENCES[index];
-      if (!reference) return [];
-      return [
-        c.bold(c.text(reference.label)),
-        c.notice(reference.summary),
-        "",
-        ...Object.entries(reference.values).map(([key, value]) => {
-          const def = settingDef(key);
-          return c.muted(
-            `${def ? setupGuide(def).title : key}: ${def ? setupValue(def, value) : String(value)}`,
-          );
-        }),
-        "",
-        c.notice(
-          this.scope === "defaults"
-            ? "Applies to saved defaults only; current session stays unchanged."
-            : "Applies while idle, to the next compaction check. No request sent.",
-        ),
-        c.muted("You can change each part afterwards. Original history stays available."),
-        ...this.templateDetail(
-          reference.values.compactionPrompt,
-          undefined,
-          reference.values.compaction,
-        ),
-        "",
-        c.bold(c.text("Reference and differences")),
-        ...(reference.source ? [c.subtle(reference.source)] : []),
-        ...reference.differences.map((line) => c.muted(line)),
-      ];
+      const reference = COMPACTION_REFERENCES[m.kind === "info" ? m.index : this.index];
+      return reference ? this.referenceDetail(reference) : [];
     }
     const def = "def" in m ? m.def : row?.def;
-    if (row?.target === "mcp-server")
-      return [
-        c.bold(c.text(row.title)),
-        "",
-        c.muted(row.note ?? ""),
-        "",
-        c.notice("Saved to the original server source, separately from defaults."),
-        c.muted(
-          "Project changes require review before activation. Extension-owned declarations and startup-flag overrides are read only.",
-        ),
-        "",
-        c.subtle(
-          `${K.enter} opens the source-aware MCP editor. Declarations apply from the next request.`,
-        ),
-      ];
-    if (def) {
-      const guide = setupGuide(def);
-      const current = setupRead(ctx, def, "session");
-      const saved = setupRead(ctx, def, "defaults");
-      const choice = browsing.kind === "choices" ? browsing.items[index] : undefined;
-      const memberName = browsing.kind === "members" ? browsing.names[index] : undefined;
-      const member =
-        memberName === ""
-          ? "All (including new skills)"
-          : def.key === "statusWidgets"
-            ? (STATUS_WIDGETS.find((widget) => widget.id === memberName)?.name ?? memberName)
-            : memberName;
-      const memberNote =
-        memberName === undefined
-          ? undefined
-          : def.key === "prompt.skills.include"
-            ? this.skillNote(memberName)
-            : def.key === "prompt.skills.sources"
-              ? this.sourceNote(def, memberName)
-              : def.key === "statusWidgets"
-                ? STATUS_WIDGETS.find((widget) => widget.id === memberName)?.note
-                : undefined;
-      const statusPreview =
-        def.key === "statusStyle" || def.key === "statusWidgets"
-          ? [
-              c.bold(c.notice("Live preview")),
-              ...ctx.status.render(previewWidth, {
-                style: (def.key === "statusStyle" && choice
-                  ? choice.value
-                  : setupRead(
-                      ctx,
-                      settingDef("statusStyle") as SettingDef,
-                      this.scope,
-                    )) as StatusStyle,
-                widgets: setupRead(
-                  ctx,
-                  settingDef("statusWidgets") as SettingDef,
-                  this.scope,
-                ) as string[],
-              }),
-              c.subtle("─".repeat(Math.max(0, Math.min(30, previewWidth - 2)))),
-            ]
-          : [];
-      const valueText = (value: unknown) => {
-        const label = setupValue(def, value);
-        const raw = formatSetting(def, value);
-        return compact || label === raw ? label : `${label} (${raw})`;
-      };
-      const state = [
-        c.muted(`Current: ${valueText(current)}`),
-        c.muted(`Saved default: ${valueText(saved)}`),
-      ];
-      const skillPlacement = !def.key.startsWith("prompt.skills.")
-        ? []
-        : def.key === "prompt.skills.sources"
-          ? [
-              "Discovery: manual commands and automatic catalogs.",
-              "Already loaded instructions stay in history.",
-            ]
-          : setupRead(ctx, settingDef("prompt.skills.mode") as SettingDef, this.scope) !== "auto"
-            ? [
-                "Manual mode: no catalog added; range inactive.",
-                "/name sends instructions + request as a user message.",
-              ]
-            : setupRead(ctx, settingDef("prompt.skills.load") as SettingDef, this.scope) === "tool"
-              ? [
-                  "Catalog target: skill tool definition, not system.",
-                  "Names + descriptions; instructions arrive in its result.",
-                ]
-              : [
-                  "Catalog target: system prompt / Skills section.",
-                  "Names + descriptions + paths; instructions arrive in a read result.",
-                ];
-      // 完整说明与紧凑预览使用同一候选;进入详情只保存临时导航位置。
-      return [
-        ...(choice
-          ? [
-              c.bold(c.notice("Highlighted choice")),
-              c.text(choice.label),
-              c.muted(choice.note ?? guide.effect),
-            ]
-          : member
-            ? [c.bold(c.notice("Highlighted item")), c.text(member)]
-            : [c.bold(c.text(guide.title))]),
-        ...(!choice && !member ? state : []),
-        ...skillPlacement.map((line) => c.notice(line)),
-        ...(memberNote ? [c.muted(memberNote)] : []),
-        ...statusPreview,
-        ...(def.key === "compactionPrompt"
-          ? this.templateDetail(
-              String(choice?.value ?? this.read(def)),
-              m.kind === "info" ? m.promptText : undefined,
-            )
-          : []),
-        c.notice(`Applies: ${settingTiming(ctx, def, this.scope)}`),
-        ...(choice || member ? [c.subtle("── Current state ──"), ...state] : []),
-        ...(!compact
-          ? [
-              "",
-              c.subtle(`Current value: ${sourceOf(ctx, def, current)}`),
-              c.subtle(`Key: ${def.key}`),
-              "",
-              c.bold(c.text("Effect & tradeoff")),
-              c.muted(guide.effect),
-              "",
-              c.muted(`Recommended: ${setupValue(def, def.builtin)}`),
-              c.subtle(guide.reason),
-              ...(guide.example ? ["", c.bold(c.text("Example")), c.muted(guide.example)] : []),
-            ]
-          : choice
-            ? []
-            : ["", c.muted(guide.effect)]),
-      ];
-    }
+    if (row?.target === "mcp-server") return this.serverDetail(row);
+    if (def) return this.settingDetail(def, compact, previewWidth);
     if (
       this.section !== undefined &&
       SETUP_SECTIONS[this.section]?.id === "context" &&
@@ -1128,33 +1230,7 @@ export class SetupView implements Component {
           "Only context settings change. Model, tools and conversation history stay unchanged.",
         ),
       ];
-    if (m.kind === "presetReview") {
-      const target = (def: SettingDef) =>
-        configuredValue(def, m.values) ??
-        (def.key === "model" ? ctx.deps.settings?.defaultModel?.() : undefined);
-      const changed = PRESET_SETTINGS.filter(
-        (def) => !sameSetting(setupRead(ctx, def, "defaults"), target(def)),
-      );
-      let additional = m.values;
-      for (const def of PRESET_SETTINGS) additional = setSetting(additional, def.key, undefined);
-      return [
-        c.bold(c.text(`Load ${m.name}`)),
-        "",
-        c.muted(`${changed.length} registered settings differ from saved defaults.`),
-        c.muted(
-          "Replaces registered defaults with this preset over the built-in starting values. Other saved configuration is retained. This session stays unchanged.",
-        ),
-        "",
-        ...changed.map((def) =>
-          c.muted(`${setupGuide(def).title}: ${setupValue(def, target(def))}`),
-        ),
-        ...(Object.keys(additional).length
-          ? ["", c.muted(`Additional preset configuration: ${JSON.stringify(additional)}`)]
-          : []),
-        "",
-        c.subtle("Restart to use it. Explicit flags and --preset still take priority."),
-      ];
-    }
+    if (m.kind === "presetReview") return this.presetReviewDetail(m);
     if (m.kind === "presets")
       return [
         c.bold(c.text("Reusable setups")),
@@ -1215,6 +1291,40 @@ export class SetupView implements Component {
     ];
   }
 
+  /** 标题后面的当前位置。 */
+  private trail(): string | undefined {
+    const m = this.mode;
+    const section = this.section === undefined ? undefined : SETUP_SECTIONS[this.section];
+    return this.searching
+      ? "Search"
+      : m.kind === "references" || (m.kind === "info" && m.from.kind === "references")
+        ? "Reference composition"
+        : m.kind === "presets" || m.kind === "presetReview"
+          ? "Presets"
+          : "def" in m && m.def
+            ? setupGuide(m.def).title
+            : section?.title;
+  }
+
+  private hint(actions: Row[]): string {
+    const m = this.mode;
+    return this.action
+      ? `${K.enter} ${this.action.toLowerCase()} · ${K.sides} actions · ${K.move} list · ${K.esc} list`
+      : m.kind === "text"
+        ? `${K.submit} ${m.purpose === "source" ? "add" : "save"} · ${keyLabel("tui.editor.deleteToLineStart")} clear · ${K.esc} back`
+        : m.kind === "info"
+          ? `${K.move} scroll · ${K.page} · ${K.esc} back`
+          : m.kind === "presetReview"
+            ? `${K.move} scroll review · ${K.enter} use defaults · ${K.esc} cancel`
+            : m.kind === "choices" || m.kind === "references"
+              ? `${K.move} choose · ${K.enter} apply · ${K.sides} actions · ${K.esc} back`
+              : m.kind === "members"
+                ? `${K.move} move · ${K.enter} ${m.def.type === "map" && m.def.key !== "prompt.skills.sources" ? "cycle" : "toggle"}${m.def.key === "prompt.skills.sources" ? ` · ${keyLabel("app.list.remove")} remove` : ""} · ${K.sides} actions · ${K.esc} back`
+                : m.kind === "browse"
+                  ? `${K.move} move · ${K.enter} open · ${keyLabel("app.settings.search")} search${actions.length ? ` · ${K.sides} actions` : ""} · ${K.esc} back`
+                  : `${K.move} move · ${K.enter} select · ${K.esc} back`;
+  }
+
   render(width: number): string[] {
     const { ctx } = this.deps;
     const height = Math.max(8, ctx.deps.terminal.rows - 2);
@@ -1225,17 +1335,8 @@ export class SetupView implements Component {
     const rows = this.rows();
     this.index = Math.max(0, Math.min(this.index, Math.max(0, rows.length - 1)));
     const m = this.mode;
-    const section = this.section === undefined ? undefined : SETUP_SECTIONS[this.section];
     const serverTarget = rows[this.index]?.target === "mcp-server";
-    const trail = this.searching
-      ? "Search"
-      : m.kind === "references" || (m.kind === "info" && m.from.kind === "references")
-        ? "Reference composition"
-        : m.kind === "presets" || m.kind === "presetReview"
-          ? "Presets"
-          : "def" in m && m.def
-            ? setupGuide(m.def).title
-            : section?.title;
+    const trail = this.trail();
     const head = [
       pad(
         `${c.bold(c.text("Agent setup"))}${trail ? c.muted(` / ${trail}`) : c.subtle("  /settings")}`,
@@ -1246,7 +1347,7 @@ export class SetupView implements Component {
             ? c.notice("Original server configuration · /settings mcp")
             : m.kind === "presets" || m.kind === "presetReview"
               ? c.notice("Saved defaults · preview only until you confirm")
-              : `${this.scope === "session" ? selectedText("[This session]") : c.muted("This session")}   ${this.scope === "defaults" ? selectedText("[Saved defaults]") : c.muted("Saved defaults")}  ${m.kind === "browse" ? c.subtle(`${K.tab} to switch`) : ""}`,
+              : `${scopeTabs(this.scope).join("   ")}  ${m.kind === "browse" ? c.subtle(`${K.tab} to switch`) : ""}`,
         ],
         inner,
       ).map(pad),
@@ -1281,31 +1382,13 @@ export class SetupView implements Component {
       head.push(pad(`${c.muted(label)}${c.text(text)}${c.accent("▏")}`));
     }
     const actions = this.actions();
-    const hint = this.action
-      ? `${K.enter} ${this.action.toLowerCase()} · ${K.sides} actions · ${K.move} list · ${K.esc} list`
-      : m.kind === "text"
-        ? `${K.submit} ${m.purpose === "source" ? "add" : "save"} · ${keyLabel("tui.editor.deleteToLineStart")} clear · ${K.esc} back`
-        : m.kind === "info"
-          ? `${K.move} scroll · ${K.page} · ${K.esc} back`
-          : m.kind === "presetReview"
-            ? `${K.move} scroll review · ${K.enter} use defaults · ${K.esc} cancel`
-            : m.kind === "choices" || m.kind === "references"
-              ? `${K.move} choose · ${K.enter} apply · ${K.sides} actions · ${K.esc} back`
-              : m.kind === "members"
-                ? `${K.move} move · ${K.enter} ${m.def.type === "map" && m.def.key !== "prompt.skills.sources" ? "cycle" : "toggle"}${m.def.key === "prompt.skills.sources" ? ` · ${keyLabel("app.list.remove")} remove` : ""} · ${K.sides} actions · ${K.esc} back`
-                : m.kind === "browse"
-                  ? `${K.move} move · ${K.enter} open · ${keyLabel("app.settings.search")} search${actions.length ? ` · ${K.sides} actions` : ""} · ${K.esc} back`
-                  : `${K.move} move · ${K.enter} select · ${K.esc} back`;
-    const notice = this.notice
-      ? wrap([`${this.notice.ok ? "✓" : "!"} ${this.notice.message}`], inner)
-          .slice(0, 3)
-          .map((l) => pad(this.notice?.ok ? c.muted(l) : c.danger(l)))
-      : [];
     const footer = [
-      ...notice,
+      ...noticeLines(this.notice, inner).map(pad),
       pad(c.subtle("─".repeat(inner))),
       ...(actions.length ? wrap([actionRow(actions, this.action)], inner).map(pad) : []),
-      ...wrap([this.busy ? "Applying…" : hint], inner).map((line) => pad(c.subtle(line))),
+      ...wrap([this.busy ? "Applying…" : this.hint(actions)], inner).map((line) =>
+        pad(c.subtle(line)),
+      ),
     ];
     const room = Math.max(1, height - head.length - footer.length);
     if (m.kind === "info") {

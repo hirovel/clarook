@@ -12,12 +12,11 @@ import {
   composeContext,
   editState,
   isProjected,
-  omittedEvents,
 } from "../src/messages.js";
 import type { Provider } from "../src/provider.js";
 import { directoryAt } from "../src/session-directory.js";
 import { systemParts, systemText } from "../src/system-prompt.js";
-import { contentBlocks, contentText } from "../src/tool-result.js";
+import { contentText } from "../src/tool-result.js";
 import { compactionDecisionText } from "./cards.js";
 import { renderExtEvent } from "./ext-events.js";
 import { isGoalCheck } from "./goal.js";
@@ -32,10 +31,16 @@ import {
   imageSlots,
   indent,
   modelOperationLabel,
+  originalTokens,
   pctOf,
   plural,
 } from "./inspector-format.js";
-import { collectRequests, type RequestRecord } from "./inspector-requests.js";
+import {
+  collectRequests,
+  isCovered,
+  type RequestRecord,
+  requestUsage,
+} from "./inspector-requests.js";
 import { keyLabel } from "./keybindings.js";
 import { c, G, selectedText } from "./theme.js";
 import { visibleSourceText } from "./tui-format.js";
@@ -154,11 +159,7 @@ export function modelSees(
   if (e.type === "tool/unresolved" && !composeContext(events).provenance.some((p) => p.event === i))
     return { text: "not in context", changed: true };
   if (e.type === "tool/result" && state.cleared.has(i)) return { text: "cleared", changed: true };
-  const covered =
-    e.type === "session/directory"
-      ? omittedEvents(events).some((item) => item.event === i && item.reason === "covered")
-      : state.summary && i >= state.coversFrom && i < state.coversUpTo;
-  if (covered) return { text: "covered", changed: true };
+  if (isCovered(events, i, state)) return { text: "covered", changed: true };
   if (ed.edits.has(i))
     return { text: `edited ${Object.keys(ed.edits.get(i) ?? {}).join(" ")}`, changed: true };
   if (i > lastRequest && e.type !== "session/start")
@@ -170,7 +171,7 @@ export function modelSees(
  * 请求的人读编号,与请求页、对话里的 Request #n 同源(collectRequests 的 n)。
  * 调用方已有记录就传进来;没有时现算一次。找不到就退回事件下标并写明。
  */
-export function requestLabel(
+function requestLabel(
   events: readonly AgentEvent[],
   index: number,
   records?: readonly RequestRecord[],
@@ -185,6 +186,83 @@ function requestNumber(
   records?: readonly RequestRecord[],
 ): number | undefined {
   return (records ?? collectRequests(events)).find((r) => r.index === index)?.n;
+}
+
+type EventOf<T extends AgentEvent["type"]> = Extract<AgentEvent, { type: T }>;
+
+/** 请求那一句:种类、模型、消息数、估算与这次请求的实测缓存、耗时。哪次回答归它由 collectRequests 定。 */
+function requestText(
+  events: readonly AgentEvent[],
+  i: number,
+  e: EventOf<"request">,
+  records?: readonly RequestRecord[],
+): string {
+  // 类型列已经写着 request,正常步不再重复一遍;只有压缩与溢出重发要点名。
+  const kinds: Record<typeof e.reason, string> = {
+    turn: "",
+    "overflow-retry": "overflow retry · ",
+    compaction: e.operation === "compact" ? "native compact request · " : "summary request · ",
+    "branch-summary": "branch summary request · ",
+    side: isGoalCheck(e) ? "goal check · " : "side question · ",
+  };
+  const rec = (records ?? collectRequests(events)).find((r) => r.index === i);
+  const u = rec && requestUsage(rec);
+  const cache =
+    u?.cacheReadTokens !== undefined && u.inputTokens > 0
+      ? ` · cache ${pctOf(u.cacheReadTokens, u.inputTokens)}`
+      : "";
+  const latency = rec?.response?.latencyMs;
+  return `${kinds[e.reason]}${e.model} · ${plural(e.messages, "msg")} · ${e.estimatedTokens === null ? "native context size unknown" : `≈${fmtTok(e.estimatedTokens)} tok`}${cache}${latency !== undefined ? ` · ${fmtMs(latency)}` : ""}${e.effort ? ` · effort ${e.effort}` : ""}`;
+}
+
+/** 文字摘要覆盖的那一段:起点与其中进过上下文的条数;没有摘要时缺省。 */
+function summaryRange(
+  events: readonly AgentEvent[],
+  e: EventOf<"compaction">,
+): { from: number; to: number; messages: number; tokens: number } | undefined {
+  if (!e.summary || e.coversUpTo === undefined) return undefined;
+  const from = e.coversFrom ?? 1;
+  return {
+    from,
+    to: e.coversUpTo - 1,
+    messages: events.slice(from, e.coversUpTo).filter((item) => isProjected(item, events)).length,
+    tokens: estimateTokens(e.summary),
+  };
+}
+
+function compactionText(events: readonly AgentEvent[], e: EventOf<"compaction">): string {
+  const parts: string[] = [e.strategy ? strategyLabel(e.strategy) : "compaction"];
+  if (e.native)
+    parts.push(
+      `native window ${plural(e.native.output.length, "item")} · size unknown · ${e.native.provider}/${e.native.model}`,
+    );
+  const range = summaryRange(events, e);
+  if (range)
+    parts.push(
+      `#${range.from}–#${range.to} (${plural(range.messages, "message")}${e.tokensBefore !== undefined ? `, context ${fmtTok(e.tokensBefore)} tok before` : ""}) → stored summary ${range.tokens} tok${e.tokensBefore ? ` · ${pctOf(range.tokens, e.tokensBefore)} of before` : ""}`,
+    );
+  if (e.cleared && e.cleared.length > 0)
+    parts.push(`cleared ${plural(e.cleared.length, "result")}`);
+  return parts.join(" · ");
+}
+
+function decisionText(e: EventOf<"decision">): string {
+  switch (e.slot) {
+    case "steering":
+      return `steering · ${plural(e.injected, "queued message")} injected at the ${e.boundary} boundary`;
+    case "termination":
+      return `stopped after ${plural(e.steps, "step")} · ${e.reason}`;
+    case "plan":
+      return e.reason === "compacted"
+        ? "plan restated after the compaction"
+        : `plan restated · ${plural(e.steps, "step")} without an update`;
+    case "facts":
+      return "date changed · one line appended";
+    case "execution":
+      return `${e.parallel} tool calls ran in parallel · ${e.tools.join(" ")}`;
+    case "compaction":
+      return compactionDecisionText(e);
+  }
 }
 
 /** 一句人读的话与记号。records 用于把请求事件下标换成请求编号。 */
@@ -326,47 +404,8 @@ export function eventSummary(
         text: `signed thinking replay · ${e.invalid.length} disabled · ${e.omitted.length} omitted from context`,
         tok: undefined,
       };
-    case "request": {
-      // 类型列已经写着 request,正常步不再重复一遍;只有压缩与溢出重发要点名。
-      const kind =
-        e.reason === "compaction"
-          ? e.operation === "compact"
-            ? "native compact request · "
-            : "summary request · "
-          : e.reason === "branch-summary"
-            ? "branch summary request · "
-            : e.reason === "overflow-retry"
-              ? "overflow retry · "
-              : e.reason === "side"
-                ? isGoalCheck(e)
-                  ? "goal check · "
-                  : "side question · "
-                : "";
-      let resp: Extract<AgentEvent, { type: "assistant/message" }> | undefined;
-      let receipt: Extract<AgentEvent, { type: "request/usage" }> | undefined;
-      let beforeNextRequest = true;
-      for (const next of events.slice(i + 1)) {
-        if (next.type === "request") beforeNextRequest = false;
-        if (next.type === "request/usage" && next.request === i && !receipt) receipt = next;
-        if (
-          next.type === "assistant/message" &&
-          !resp &&
-          (next.request === i || (next.request === undefined && beforeNextRequest))
-        )
-          resp = next;
-        if (resp && receipt) break;
-      }
-      const u = receipt ? receipt.usage : resp?.request === undefined ? resp?.usage : undefined;
-      const cache =
-        u?.cacheReadTokens !== undefined && u.inputTokens > 0
-          ? ` · cache ${pctOf(u.cacheReadTokens, u.inputTokens)}`
-          : "";
-      return {
-        sign: "→",
-        text: `${kind}${e.model} · ${plural(e.messages, "msg")} · ${e.estimatedTokens === null ? "native context size unknown" : `≈${fmtTok(e.estimatedTokens)} tok`}${cache}${resp?.latencyMs !== undefined ? ` · ${fmtMs(resp.latencyMs)}` : ""}${e.effort ? ` · effort ${e.effort}` : ""}`,
-        tok: undefined,
-      };
-    }
+    case "request":
+      return { sign: "→", text: requestText(events, i, e, records), tok: undefined };
     case "request/usage":
       return {
         sign: G.compact,
@@ -393,54 +432,17 @@ export function eventSummary(
           .trim(),
         tok: undefined,
       };
-    case "compaction": {
-      const parts: string[] = [e.strategy ? strategyLabel(e.strategy) : "compaction"];
-      if (e.native)
-        parts.push(
-          `native window ${plural(e.native.output.length, "item")} · size unknown · ${e.native.provider}/${e.native.model}`,
-        );
-      if (e.summary && e.coversUpTo !== undefined) {
-        const from = e.coversFrom ?? 1;
-        const n = events
-          .slice(from, e.coversUpTo)
-          .filter((item) => isProjected(item, events)).length;
-        const stok = estimateTokens(e.summary);
-        parts.push(
-          `#${from}–#${e.coversUpTo - 1} (${plural(n, "message")}${e.tokensBefore !== undefined ? `, context ${fmtTok(e.tokensBefore)} tok before` : ""}) → stored summary ${stok} tok${e.tokensBefore ? ` · ${pctOf(stok, e.tokensBefore)} of before` : ""}`,
-        );
-      }
-      if (e.cleared && e.cleared.length > 0)
-        parts.push(`cleared ${plural(e.cleared.length, "result")}`);
+    case "compaction":
       return {
         sign: G.compact,
-        text: parts.join(" · "),
+        text: compactionText(events, e),
         tok: e.summary ? estimateTokens(e.summary) : undefined,
       };
-    }
     case "context/edit": {
       const t = events[e.target];
-      const editedBlock =
-        e.field === "content" && e.block !== undefined && t?.type === "tool/result"
-          ? contentBlocks(t.content)[e.block]
-          : undefined;
-      const before =
-        editedBlock?.type === "text"
-          ? estimateTokens(editedBlock.text)
-          : e.field === "reasoning" && t?.type === "assistant/message"
-            ? estimateTokens(t.reasoning ?? "")
-            : t?.type === "assistant/message"
-              ? estimateTokens(t.text)
-              : t?.type === "user/message" ||
-                  t?.type === "task/report" ||
-                  t?.type === "custom/message"
-                ? estimateTokens(t.text)
-                : t?.type === "user/shell"
-                  ? eventTokens(t)
-                  : t?.type === "tool/result"
-                    ? estimateTokens(contentText(t.content))
-                    : t?.type === "session/start"
-                      ? estimateTokens(systemText(t.system))
-                      : 0;
+      const before = t
+        ? originalTokens(t, e.field, e.field === "content" ? e.block : undefined)
+        : 0;
       return {
         sign: G.edited,
         text: `#${e.target}.${e.field}${e.field === "content" && e.block !== undefined ? `[${e.block}]` : ""} · ${before} → ${estimateTokens(e.field === "system" ? systemText(e.value) : e.value)} tok${e.note ? ` · ${e.note}` : ""}`,
@@ -475,33 +477,8 @@ export function eventSummary(
         text: `label #${e.target} → ${visibleSourceText(e.label || "(cleared)")}`,
         tok: undefined,
       };
-    case "decision": {
-      let text: string;
-      switch (e.slot) {
-        case "steering":
-          text = `steering · ${plural(e.injected, "queued message")} injected at the ${e.boundary} boundary`;
-          break;
-        case "termination":
-          text = `stopped after ${plural(e.steps, "step")} · ${e.reason}`;
-          break;
-        case "plan":
-          text =
-            e.reason === "compacted"
-              ? "plan restated after the compaction"
-              : `plan restated · ${plural(e.steps, "step")} without an update`;
-          break;
-        case "facts":
-          text = "date changed · one line appended";
-          break;
-        case "execution":
-          text = `${e.parallel} tool calls ran in parallel · ${e.tools.join(" ")}`;
-          break;
-        case "compaction":
-          text = compactionDecisionText(e);
-          break;
-      }
-      return { sign: G.ask, text, tok: undefined };
-    }
+    case "decision":
+      return { sign: G.ask, text: decisionText(e), tok: undefined };
     case "session/slot":
       return { sign: "⚙", text: `${e.slot} → ${e.value}`, tok: undefined };
     case "session/model":
@@ -901,12 +878,11 @@ export function eventViewLines(
             .map((line) => c.text(visibleSourceText(line))),
         );
       }
-      if (e.summary && e.coversUpTo !== undefined) {
-        const from = e.coversFrom ?? 1;
-        const n = events
-          .slice(from, e.coversUpTo)
-          .filter((item) => isProjected(item, events)).length;
-        out.push(row("covers", `#${from} – #${e.coversUpTo - 1} · ${plural(n, "message")}`));
+      const range = summaryRange(events, e);
+      if (range) {
+        out.push(
+          row("covers", `#${range.from} – #${range.to} · ${plural(range.messages, "message")}`),
+        );
         if (e.tokensBefore !== undefined)
           out.push(
             row("before", `≈${fmtTok(e.tokensBefore)} tok · whole context when it triggered`),
@@ -914,7 +890,7 @@ export function eventViewLines(
         out.push(
           row(
             "stored",
-            `≈${estimateTokens(e.summary)} tok summary text${e.tokensBefore ? ` · ${pctOf(estimateTokens(e.summary), e.tokensBefore)} of before` : ""}`,
+            `≈${range.tokens} tok summary text${e.tokensBefore ? ` · ${pctOf(range.tokens, e.tokensBefore)} of before` : ""}`,
           ),
         );
       }
@@ -984,7 +960,7 @@ export function eventViewLines(
       break;
     case "decision":
       out.push(row("slot", e.slot));
-      out.push(row("what", eventSummary(events, i).text));
+      out.push(row("what", decisionText(e)));
       break;
     case "session/slot":
       out.push(row("slot", e.slot));
@@ -1055,12 +1031,16 @@ export function projectionLines(
   if (!isProjected(e, events)) {
     out.push(c.text("This event never reaches the model."));
     if (e.type === "compaction" && e.coversUpTo !== undefined) {
-      const comp = composeContext(events);
-      const at = comp.provenance.findIndex((p) => p.event === i);
+      const at = composeContext(events).provenance.findIndex((p) => p.event === i);
+      const range = `events #${e.coversFrom ?? 1} to #${e.coversUpTo - 1}`;
       out.push("");
       out.push(
         c.muted(
-          `Its summary is injected at position ${at + 1} of the projection as a user message and replaces events #${e.coversFrom ?? 1} to #${e.coversUpTo - 1}.`,
+          at >= 0
+            ? `Its summary is injected at position ${at + 1} of the projection as a user message and replaces ${range}.`
+            : e.native && compactionState(events).native === e.native
+              ? `Its native window replaces ${range} of the projection.`
+              : "It no longer shapes the projection; a later compaction or another route replaces it.",
         ),
       );
       if (e.cleared && e.cleared.length > 0)
@@ -1147,11 +1127,17 @@ export function projectionLines(
           width,
         ),
       );
-    } else if (state.summary && i >= state.coversFrom && i < state.coversUpTo) {
+    } else if (isCovered(events, i, state)) {
       const comp2 = events.findIndex(
         (x) => x.type === "compaction" && x.coversUpTo === state.coversUpTo,
       );
-      out.push(field("since", `compaction #${comp2} · replaced by its summary`, width));
+      out.push(
+        field(
+          "since",
+          `compaction #${comp2} · replaced by its ${state.native ? "native window" : "summary"}`,
+          width,
+        ),
+      );
     }
   }
   if (e.type === "tool/result" && compactionState(events).cleared.has(i))

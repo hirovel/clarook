@@ -86,7 +86,7 @@ export interface TUI extends Component {
   setColorSchemeNotifications(enabled: boolean): void;
 }
 
-export type TerminalLookReport =
+type TerminalLookReport =
   | { scheme: "dark" | "light" }
   | { background: { r: number; g: number; b: number } };
 export type TerminalLookListener = (report: TerminalLookReport) => void;

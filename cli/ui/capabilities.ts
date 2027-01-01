@@ -1,7 +1,7 @@
 // 终端能力:能不能显示图片(哪种协议)、24 位颜色、超链接。按环境变量判断,设置可以覆盖。
 import { execSync } from "node:child_process";
 
-export type ImageProtocol = "kitty" | "iterm2" | null;
+type ImageProtocol = "kitty" | "iterm2" | null;
 export interface TerminalCapabilities {
   images: ImageProtocol;
   trueColor: boolean;

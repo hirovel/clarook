@@ -293,7 +293,7 @@ function linkOf(code: string): Link | null | undefined {
   return url ? { params: body.slice(0, separator), url, terminator } : null;
 }
 
-export const closeLink = (terminator: string): string => `\x1b]8;;${terminator}`;
+const closeLink = (terminator: string): string => `\x1b]8;;${terminator}`;
 
 /** 逐个处理一段文字里的控制序列。 */
 function eachSequence(text: string, visit: (code: string) => void): void {

@@ -16,7 +16,7 @@ import { fmtMs } from "./inspector-format.js";
 import { c } from "./theme.js";
 import { truncateToWidth, visibleWidth } from "./ui/index.js";
 
-export type TimelineKind = "model" | "tool" | "retry" | "compaction" | "side" | "child" | "prepare";
+type TimelineKind = "model" | "tool" | "retry" | "compaction" | "side" | "child" | "prepare";
 
 export type TimelineRow = {
   kind: TimelineKind;
@@ -36,7 +36,7 @@ export type TimelineRow = {
 };
 
 /** 主线上各类活动占回合总时长的比例(0 到 1);重叠的部分只算一次。 */
-export type TimelineShares = {
+type TimelineShares = {
   model: number;
   tools: number;
   retry: number;
@@ -293,6 +293,103 @@ function covered(spans: readonly { from: number; to: number }[], lo: number, hi:
   return sum;
 }
 
+/** 请求的结束时刻:回答、失败、用量依次取有的那个;都没有就是还没结束。 */
+function requestEnd(e: AgentEvent, r: Reply): number | undefined {
+  if (r.reply)
+    return r.reply.event.latencyMs !== undefined
+      ? time(e.at) + r.reply.event.latencyMs
+      : time(r.reply.event.at);
+  const at = r.error?.at ?? r.usage?.at;
+  return at === undefined ? undefined : time(at);
+}
+
+/**
+ * 一次请求画成的几段:每次失败的尝试一行,随后一行重试等待;最后一次尝试从最后一次等待结束算起。
+ * 等待中被打断或放弃时请求就此结束:等待只画到那里,后面没有再一次尝试。
+ */
+function attemptSpans(
+  what: Pick<Span, "kind" | "label" | "event" | "main">,
+  begin: number,
+  end: number,
+  r: Reply,
+): Span[] {
+  const spans: Span[] = [];
+  let attempt = begin;
+  for (const retry of r.retries) {
+    const at = time(retry.at);
+    spans.push({ ...what, from: attempt, to: at, failed: true });
+    attempt = Math.min(at + retry.delayMs, Math.max(at, end));
+    spans.push({
+      kind: "retry",
+      label: "retry",
+      from: at,
+      to: attempt,
+      event: retry.index,
+      main: what.main,
+    });
+  }
+  if (spans.length > 0 && attempt >= end) return spans;
+  const firstMs = r.reply?.event.firstMs;
+  const first = firstMs === undefined ? undefined : begin + firstMs;
+  const last = Math.max(attempt, end);
+  spans.push({
+    ...what,
+    from: attempt,
+    to: last,
+    ...(first !== undefined && first >= attempt && first <= last && { wait: first - attempt }),
+    // 旁问与压缩的请求不落 assistant/message:失败只认失败事实。
+    ...(!r.reply && r.error && { failed: true as const }),
+  });
+  return spans;
+}
+
+/** 归这次请求的事件的下标:回答、失败、用量与各次重试。 */
+const replyEvents = (r: Reply): number[] =>
+  [r.reply?.index, r.error?.index, r.usage?.index, ...r.retries.map((retry) => retry.index)].filter(
+    (x): x is number => x !== undefined,
+  );
+
+function requestCost(
+  events: readonly AgentEvent[],
+  request: number,
+  r: Reply,
+  priceFor: TimelineOptions["priceFor"],
+): number | undefined {
+  const owned = new Set([request, ...replyEvents(r)]);
+  return partCost(events, request, Math.max(...owned), (i) => owned.has(i), priceFor);
+}
+
+/**
+ * 本日志这一段的花费。回合之间的缓存保活(usage 事件)不是这个回合的活动,不算进来。
+ * 按请求认领:本回合发出的请求,回答与用量落在下一个回合开始之后(晚回来的旁问)也归本回合;
+ * 落在本回合范围里、却属于更早请求的,归那个更早的回合。
+ */
+function turnCost(
+  events: readonly AgentEvent[],
+  from: number,
+  upTo: number,
+  replies: TimelineIndex["replies"],
+  priceFor: TimelineOptions["priceFor"],
+): number | undefined {
+  const late = new Set<number>();
+  for (let i = from; i < upTo; i++) {
+    const r = replies.get(i);
+    if (r) for (const x of replyEvents(r)) late.add(x);
+  }
+  const earlier = (e: AgentEvent | undefined) =>
+    e !== undefined && "request" in e && typeof e.request === "number" && e.request < from;
+  // 不用展开参数:一个回合几万次请求时会超出参数个数上限。
+  let last = upTo - 1;
+  for (const i of late) if (i > last) last = i;
+  return partCost(
+    events,
+    from,
+    last,
+    (i) => (i < upTo ? events[i]?.type !== "usage" && !earlier(events[i]) : late.has(i)),
+    priceFor,
+  );
+}
+
 /** 第 turn 个回合(从 0 起)的时间线;没有这个回合时返回 undefined。 */
 export function turnTimeline(
   events: readonly AgentEvent[],
@@ -318,23 +415,14 @@ export function turnTimeline(
     if (e.type === "session/interrupt") interrupted = true;
     if (e.type === "request") {
       const r = replies.get(i);
-      const begin = time(e.at);
-      const end = r?.reply
-        ? r.reply.event.latencyMs !== undefined
-          ? begin + r.reply.event.latencyMs
-          : time(r.reply.event.at)
-        : r?.error
-          ? time(r.error.at)
-          : r?.usage
-            ? time(r.usage.at)
-            : undefined;
-      if (!r || end === undefined) continue;
       const kind: TimelineKind =
         e.reason === "side"
           ? "side"
           : e.reason === "compaction" || e.reason === "branch-summary"
             ? "compaction"
             : "model";
+      const end = r && requestEnd(e, r);
+      if (!r || end === undefined) continue;
       if (kind === "compaction") compactionRequests += 1;
       if (kind === "model") step += 1;
       if (kind === "model" && r.reply?.event.stopReason === "aborted") interrupted = true;
@@ -348,47 +436,14 @@ export function turnTimeline(
               ? "branch summary"
               : "compaction"
             : `model ${step}`;
-      const main = kind !== "side";
-      // 每次失败的尝试一行,随后一行重试等待;最后一次尝试从最后一次等待结束算起。
-      // 等待中被打断或放弃时请求就此结束:等待只画到那里,后面没有再一次尝试。
-      let attempt = begin;
-      let failedAttempt: Span | undefined;
-      for (const retry of r.retries) {
-        const at = time(retry.at);
-        failedAttempt = { kind, label, from: attempt, to: at, failed: true, event: i, main };
-        attempt = Math.min(at + retry.delayMs, Math.max(at, end));
-        spans.push(failedAttempt, {
-          kind: "retry",
-          label: "retry",
-          from: at,
-          to: attempt,
-          event: retry.index,
-          main,
-        });
-      }
-      const firstMs = r.reply?.event.firstMs;
-      const first = firstMs === undefined ? undefined : begin + firstMs;
-      const last = Math.max(attempt, end);
-      const owned = new Set([i, r.reply?.index, r.error?.index, r.usage?.index]);
-      for (const retry of r.retries) owned.add(retry.index);
-      const to = Math.max(...[...owned].filter((x): x is number => x !== undefined));
-      const cost = partCost(events, i, to, (x) => owned.has(x), opts.priceFor);
-      if (failedAttempt && attempt >= end) {
-        if (cost !== undefined) failedAttempt.cost = cost;
-        continue;
-      }
-      spans.push({
-        kind,
-        label,
-        from: attempt,
-        to: last,
-        ...(first !== undefined && first >= attempt && first <= last && { wait: first - attempt }),
-        // 旁问与压缩的请求不落 assistant/message:失败只认失败事实。
-        ...(!r.reply && r.error && { failed: true as const }),
-        ...(cost !== undefined && { cost }),
-        event: i,
-        main,
-      });
+      const what = { kind, label, event: i, main: kind !== "side" };
+      const requested = attemptSpans(what, time(e.at), end, r);
+      const last = requested.at(-1);
+      const cost = requestCost(events, i, r, opts.priceFor);
+      // 整次请求的花费记在最后一次尝试上;等待中放弃的,最后一次尝试是等待前失败的那次。
+      const attempt = last?.kind === "retry" ? requested.at(-2) : last;
+      if (attempt && cost !== undefined) attempt.cost = cost;
+      spans.push(...requested);
       continue;
     }
     if (e.type === "compaction") {
@@ -476,29 +531,7 @@ export function turnTimeline(
   const other = total > 0 ? Math.max(0, 1 - model - tools - retry - compaction) : 0;
 
   // 回合花费:本日志这一段加上各子会话这次运行的;有一个子会话花了钱却算不出来、或没读到,就不给合计,不猜。
-  // 回合之间的缓存保活(usage 事件)不是这个回合的活动,不算进来。
-  // 按请求认领:本回合发出的请求,回答与用量落在下一个回合开始之后(晚回来的旁问)也归本回合;
-  // 落在本回合范围里、却属于更早请求的,归那个更早的回合。
-  const late = new Set<number>();
-  for (let i = from; i < upTo; i++) {
-    const r = replies.get(i);
-    if (!r) continue;
-    for (const x of [r.reply?.index, r.error?.index, r.usage?.index])
-      if (x !== undefined) late.add(x);
-    for (const retry of r.retries) late.add(retry.index);
-  }
-  const earlier = (e: AgentEvent | undefined) =>
-    e !== undefined && "request" in e && typeof e.request === "number" && e.request < from;
-  // 不用展开参数:一个回合几万次请求时会超出参数个数上限。
-  let lastOwned = upTo - 1;
-  for (const i of late) if (i > lastOwned) lastOwned = i;
-  const own = partCost(
-    events,
-    from,
-    lastOwned,
-    (i) => (i < upTo ? events[i]?.type !== "usage" && !earlier(events[i]) : late.has(i)),
-    opts.priceFor,
-  );
+  const own = turnCost(events, from, upTo, replies, opts.priceFor);
   const children = kept.filter((s) => s.kind === "child" && (s.requests ?? 0) > 0);
   // 有子会话没读到时,它这次运行的花费不知道:合计按不完整处理,不写。
   const cost =

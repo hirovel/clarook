@@ -28,7 +28,15 @@ import {
 import { compactionChanges, compactionSourceLines } from "./inspector-compactions.js";
 import { type CompositionRow, compositionRows } from "./inspector-composition.js";
 import { eventSummary } from "./inspector-events.js";
-import { fmtTok, isEnvironmentMessage, plural } from "./inspector-format.js";
+import {
+  cacheUsageLines,
+  fmtTok,
+  isEnvironmentMessage,
+  originalTokens,
+  pctOf,
+  plural,
+} from "./inspector-format.js";
+import { type RequestRecord, requestUsage } from "./inspector-requests.js";
 import { K, keyLabel } from "./keybindings.js";
 import { SECTION_LABELS } from "./prompt.js";
 import { c, G, selectedText } from "./theme.js";
@@ -78,7 +86,7 @@ export type WorkbenchInput = {
 };
 
 /** 段名的短写:登记的段用键名,自定义的原样。 */
-export function shortSection(name: string): string {
+function shortSection(name: string): string {
   const hit = (Object.entries(SECTION_LABELS) as [string, string][]).find(([, v]) => v === name);
   return hit ? hit[0] : name;
 }
@@ -495,7 +503,7 @@ export function previewLines(
   events: readonly AgentEvent[],
   wb: Workbench,
   r: WorkbenchRow,
-  opts: { width: number; lines: number; busy?: string | undefined },
+  opts: { width: number; lines: number; records?: readonly RequestRecord[] },
 ): string[] {
   const head = (who: string, meta: string) => `${c.muted(who)}  ${c.subtle(meta)}`;
   const body = (text: string) =>
@@ -509,7 +517,7 @@ export function previewLines(
     case "records":
       out.push(head("Log records", `not in current input · ${K.enter} inspects originals`));
       for (let i = r.from; i < Math.min(r.upTo, r.from + opts.lines); i++)
-        out.push(c.muted(`  ${eventSummary(events, i).text}`));
+        out.push(c.muted(`  ${eventSummary(events, i, opts.records).text}`));
       break;
     case "system": {
       const secs = r.sections.length;
@@ -557,16 +565,9 @@ export function previewLines(
       const src = events[r.row.event];
       const edits = r.row.stages.filter((s) => s.startsWith("edited"));
       if (edits.length > 0) {
-        const orig =
-          src?.type === "assistant/message"
-            ? estimateTokens(src.text)
-            : src?.type === "user/message"
-              ? estimateTokens(src.text)
-              : src?.type === "context/branch"
-                ? estimateTokens(src.summary)
-                : src?.type === "tool/result"
-                  ? estimateTokens(contentText(src.content))
-                  : 0;
+        const orig = src
+          ? edits.reduce((sum, s) => sum + originalTokens(src, s.replace("edited:", "")), 0)
+          : 0;
         meta.push(
           c.notice(
             `${edits.map((s) => s.replace("edited:", "edited ")).join(" ")} · original ${orig} tok`,
@@ -597,7 +598,6 @@ export function previewLines(
     case "prefix":
       break;
   }
-  if (opts.busy) out.splice(1, 0, c.danger(`  ${opts.busy}`));
   return out.slice(0, opts.lines + 2);
 }
 
@@ -623,4 +623,90 @@ export function coveredLines(
     );
   out.push(...compactionSourceLines(compactionChanges(events, r.compaction).covered));
   return out;
+}
+
+// ---------- 工作台页头与页脚的文字 ----------
+
+/** 标题里的大小:原生窗口按用量校准,其余按已知文本估算。 */
+export function sizeText(
+  wb: Workbench,
+  window: number | undefined,
+  native: boolean,
+  hasImages: boolean,
+): string {
+  const limit = window ? ` of ${fmtTok(window)}` : "";
+  if (native)
+    return wb.size.basis === "unknown"
+      ? "Native context size unknown"
+      : `Context ~${fmtTok(wb.size.tokens)}${limit} · usage-calibrated`;
+  return `≈${fmtTok(wb.total)}${hasImages ? " text tok" : " tok"}${window ? `${limit} · ${pctOf(wb.total, window)}${hasImages ? " text only" : ""}` : ""}`;
+}
+
+/** 选中行按 Enter 会怎样。 */
+export function rowAction(row: WorkbenchRow | undefined, readOnly: boolean): string {
+  switch (row?.kind) {
+    case "system":
+      return `${K.enter} open${readOnly ? "" : " sections"}`;
+    case "tools":
+      return readOnly ? "Read-only" : `${K.enter} open tools`;
+    case "covered":
+      return `${K.enter} open originals`;
+    case "dropped":
+      return "Original in Events";
+    case "records":
+      return `${K.enter} open log`;
+    case "message":
+      return `${readOnly ? "" : `${keyLabel("app.inspector.edit")} edit · `}${K.enter} open actions`;
+    default:
+      return `${K.enter} open actions`;
+  }
+}
+
+/** 与上次请求相比变了什么。工作台只报变化;完整 same/unknown 与 HTTP 证据在请求详情,不挤占消息列表。 */
+export function changeNotes(comparison: InputComparison | undefined): string[] {
+  if (!comparison) return [];
+  const { document, text, tools, model, providerState } = comparison;
+  const first = text.first;
+  const declared = [
+    ...(tools === "changed" ? ["Tool definitions changed"] : []),
+    ...(model === "changed" ? ["Model changed"] : []),
+  ];
+  return [
+    ...(document.status === "changed"
+      ? [`Document: ${document.sections.join(", ") || "structure"} changed`]
+      : []),
+    ...(first
+      ? [
+          `Text: ${first.sameChars}/${first.oldChars} chars unchanged${first.section ? ` · ${first.section.name} char ${first.section.char}` : ` · message ${first.message + 1}`}`,
+        ]
+      : []),
+    ...(declared.length ? [declared.join(" · ")] : []),
+    ...(providerState === "changed"
+      ? ["Replay state changed · wire impact is provider-dependent"]
+      : []),
+  ];
+}
+
+const MAIN_SCOPE = [
+  "Excludes images, opaque blocks, provider framing and your draft; sending may compact or add context",
+  "Excludes images, opaque blocks, provider framing and your draft",
+  "Excludes images, opaque blocks, framing and your draft",
+];
+const CHILD_SCOPE = [
+  "Message text only: no tool definitions, images, opaque blocks or provider framing",
+  "Text only: no tools, images, opaque blocks or framing",
+];
+/** 估算不含什么,只留一行:放不下时用短的那句。 */
+export function scopeText(main: boolean, width: number): string {
+  const lines = main ? MAIN_SCOPE : CHILD_SCOPE;
+  return lines.find((line) => line.length <= width) ?? (lines.at(-1) as string);
+}
+
+/** 最近一次请求的实测输入;缺失不写成零。 */
+export function lastUsageLine(last: RequestRecord | undefined): string {
+  if (!last) return "No API request yet";
+  const usage = requestUsage(last);
+  if (!usage) return `Last API #${last.n}: input usage not reported`;
+  const share = cacheUsageLines(usage)[0]?.match(/[\d.]+%/)?.[0];
+  return `Last API #${last.n}: ${fmtTok(usage.inputTokens)} input tok measured · ${share ? `cache ${share}` : "cache not reported"}`;
 }

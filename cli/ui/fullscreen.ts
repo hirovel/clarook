@@ -100,7 +100,7 @@ interface Match {
  * 在若干行里找查询串。不分大小写;连续空白当一个空格,行与行之间也当一个空格,
  * 所以被折行拆开的词组照样找得到。
  */
-export function findMatches(lines: readonly string[], query: string): Match[] {
+function findMatches(lines: readonly string[], query: string): Match[] {
   const wanted = query.replace(/\s+/gu, " ").trim();
   if (!wanted) return [];
   let text = "";

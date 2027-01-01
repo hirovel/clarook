@@ -7,7 +7,13 @@ import { Type } from "@sinclair/typebox";
 import { afterEach, describe, expect, it } from "vitest";
 import { systemPromptFor } from "../cli/bootstrap.js";
 import { RequestInspector } from "../cli/inspector.js";
-import { coveredLines, workbench, workbenchLine } from "../cli/inspector-workbench.js";
+import { eventSummary } from "../cli/inspector-events.js";
+import {
+  coveredLines,
+  previewLines,
+  workbench,
+  workbenchLine,
+} from "../cli/inspector-workbench.js";
 import { createTuiApp } from "../cli/tui-app.js";
 import { visibleWidth } from "../cli/ui/index.js";
 import { changeContext } from "../src/context-edit.js";
@@ -233,6 +239,32 @@ describe("工作台的行", () => {
       ),
     ).toContain("Native window");
     expect(coveredLines(nativeHistory, nativeRow).map(stripAnsi).join("\n")).toContain("preserved");
+    // 改过的消息写原文大小,各种来源都不写成 0;两处读数同一条规则。
+    const body = "original text of eight or more tokens here";
+    const changed: AgentEvent[] = [
+      { type: "session/start", at, model: "m", system: "sys" },
+      { type: "task/report", at, run: "r", id: "t", text: body, status: "completed" },
+      {
+        type: "assistant/message",
+        at,
+        text: "",
+        reasoning: body,
+        toolCalls: [],
+        stopReason: "end",
+      },
+      { type: "context/branch", at, target: 2, summary: body, source: { position: 1 } },
+      { type: "context/edit", at, target: 1, field: "content", value: "new" },
+      { type: "context/edit", at, target: 2, field: "reasoning", value: "new" },
+      { type: "context/edit", at, target: 3, field: "content", value: "new" },
+    ];
+    const changedView = workbench({ events: changed, tools: [] });
+    for (const target of [1, 2, 3]) {
+      const row = changedView.rows.find((r) => r.kind === "message" && r.row.event === target);
+      if (!row) throw new Error("应有改过的消息");
+      const [line] = previewLines(changed, changedView, row, { width: 100, lines: 4 });
+      expect(stripAnsi(line ?? "")).toContain("original 11 tok");
+      expect(eventSummary(changed, target + 3).text).toContain("11 → 1 tok");
+    }
     const directoryHistory: AgentEvent[] = [
       { type: "session/start", at, model: "m", system: "sys" },
       { type: "session/directory", at, cwd: "/A", environment: "CURRENT_DIR_A" },

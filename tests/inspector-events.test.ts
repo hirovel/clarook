@@ -297,6 +297,11 @@ describe("事件一句话", () => {
     const comp = projectionLines(e, 8).map(stripAnsi).join("\n");
     expect(comp).toContain("never reaches the model");
     expect(comp).toContain("replaces events #1 to #4");
+    const later = [
+      ...e,
+      { type: "compaction", at, summary: "S2", coversFrom: 1, coversUpTo: 8 } satisfies AgentEvent,
+    ];
+    expect(projectionLines(later, 8).map(stripAnsi).join("\n")).toContain("no longer shapes");
     const edit = projectionLines(e, 9).map(stripAnsi).join("\n");
     expect(edit).toContain("replaces the content of event #1");
   });

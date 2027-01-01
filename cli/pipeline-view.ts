@@ -23,6 +23,7 @@ import {
   terminationLimits,
 } from "./parts.js";
 import { REVIEW_SOURCE } from "./review.js";
+import { noticeLines, scopeTabs } from "./setup-view.js";
 import { c, G, selectedText } from "./theme.js";
 import type { TuiContext } from "./tui-context.js";
 import { actionRow, cycleAction, plainDisplayText, visibleSourceText } from "./tui-format.js";
@@ -582,7 +583,7 @@ export class PipelineView implements Component {
       lines.flatMap((line) => (line ? wrapTextWithAnsi(line, inner) : [""]));
     const stage = PIPELINE_STAGES[this.stage] as PipelineStage;
     const edited = this.edited(stage);
-    const scopes = `${this.scope === "session" ? selectedText("[This session]") : c.muted("This session")}  ${this.scope === "defaults" ? selectedText("[Saved defaults]") : c.muted("Saved defaults")}`;
+    const scopes = scopeTabs(this.scope).join("  ");
     const name = c.bold(c.text("Pipeline"));
     const where = this.detail
       ? c.muted(` / ${stage.title}${edited ? ` ${G.edited}` : ""}`)
@@ -607,11 +608,7 @@ export class PipelineView implements Component {
       ),
       pad(c.subtle("─".repeat(inner))),
     ];
-    const notice = this.notice
-      ? wrap([`${this.notice.ok ? "✓" : "!"} ${this.notice.message}`])
-          .slice(0, 3)
-          .map((l) => pad(this.notice?.ok ? c.muted(l) : c.danger(l)))
-      : [];
+    const notice = noticeLines(this.notice, inner).map(pad);
     if (this.detail) return this.renderDetail(width, height, inner, head, notice, pad);
     const lines = this.readings();
     // 保存值不是本会话在用的策略,那一页不预告。

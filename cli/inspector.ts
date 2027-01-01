@@ -8,7 +8,7 @@
 //   概览页    用量、提示词、工具、槽等各节文字,一节一页;文字由界面层给(tui-inspect)
 //   会话切换  通过可见操作切换主会话与子 agent 会话,以上视图作用在选中的数组上
 // 行数爆炸由视口与按键控制,不靠删内容:任何一字节都能翻到。
-// 本文件只剩覆盖层组件 RequestInspector:模式、选中、滚动、按键、行缓存;各视图的行由上面的模块算。
+// 本文件只剩覆盖层组件 RequestInspector:模式、选中、滚动、行缓存,以及每一页一对“画”与“按键”(见 pages 表);各视图的行由上面的模块算。
 
 import { estimateTokens } from "../src/context.js";
 import { contextView } from "../src/context-edit.js";
@@ -19,14 +19,9 @@ import type { Provider, ToolDef } from "../src/provider.js";
 import { systemAt, systemText } from "../src/system-prompt.js";
 import { modelToolDefinitions, toolDefinitionsForRequest } from "../src/tool-definitions.js";
 import { contentBlocks } from "../src/tool-result.js";
-import { BodyBrowser } from "./body-browser.js";
+import { type BodyBlock, BodyBrowser } from "./body-browser.js";
 import { requestComparisonLines, requestSnapshot } from "./input-comparison.js";
-import {
-  inputBlocks,
-  nativeInputBlock,
-  receivedBlocks,
-  recordingErrorBlock,
-} from "./inspector-bodies.js";
+import { inputBlocks, nativeInputBlock, receivedBlocks } from "./inspector-bodies.js";
 import {
   COMPACTION_SECTIONS,
   type CompactionRecord,
@@ -68,7 +63,6 @@ import {
   hintLines,
   messageTokens,
   packLines,
-  pctOf,
   plural,
   spread,
   wrapLines,
@@ -93,9 +87,14 @@ import {
   writtenLines,
 } from "./inspector-requests.js";
 import {
+  changeNotes,
   coveredLines,
+  lastUsageLine,
   previewLines,
+  rowAction,
+  scopeText,
   selectable,
+  sizeText,
   type Workbench,
   type WorkbenchRow,
   workbench,
@@ -228,6 +227,39 @@ function scrollFooter(
 /** 数字键的写法:第十项是 0。 */
 const digitRange = (count: number): string => (count > 9 ? "0–9" : `1–${count}`);
 
+/** 一屏的画布:正文宽度(左右各留一列之后)、行数,以及按这个宽度补齐一行、画一条横线。 */
+type Canvas = { inner: number; rows: number; pad: (line: string) => string; rule: string };
+
+/** 页脚的按键提示。 */
+const controls = ({ inner, pad }: Canvas, hint: string): string[] =>
+  hintLines(hint, inner).map((line) => pad(c.subtle(line)));
+
+/** 正文不足一屏时补空行。 */
+const fill = ({ pad }: Canvas, body: string[], viewport: number): string[] => {
+  while (body.length < viewport) body.push(pad(""));
+  return body;
+};
+
+/** 让选中项尽量居中的第一行。 */
+const windowStart = (selected: number, total: number, viewport: number): number =>
+  Math.max(0, Math.min(selected - Math.floor(viewport / 2), total - viewport));
+
+/** 这次按键换到上一个或下一个分区(会话、概览页);0 表示不是这对键。 */
+const viewStep = (data: string): -1 | 0 | 1 =>
+  pressed(data, "app.view.previous") ? -1 : pressed(data, "app.view.next") ? 1 : 0;
+
+/** 详情里换到上一条或下一条;0 表示不是这对键。 */
+const itemStep = (data: string): -1 | 0 | 1 =>
+  pressed(data, "app.inspector.nextItem")
+    ? 1
+    : pressed(data, "app.inspector.previousItem")
+      ? -1
+      : 0;
+
+/** 分区从 1 编号,首尾相接。 */
+const cycled = <T extends number>(section: T, direction: -1 | 1, count: number): T =>
+  (((section - 1 + direction + count) % count) + 1) as T;
+
 function lastIndexWhere<T>(arr: readonly T[], pred: (x: T) => boolean): number {
   for (let i = arr.length - 1; i >= 0; i--) if (pred(arr[i] as T)) return i;
   return -1;
@@ -256,6 +288,10 @@ export class RequestInspector implements Component {
   private section: Section = 1;
   private compactionSection: CompactionSection = 1;
   private scroll = 0;
+  private messageSelected = 0;
+  private actionSelected: ContextAction = "view";
+  /** 画着的那一页;与 render 要画的不同就说明离开了。 */
+  private shownPage: InspectorPage | undefined;
   private bodies = new BodyBrowser();
   private bodyEvidence = "";
   private lastViewport = 10;
@@ -306,23 +342,20 @@ export class RequestInspector implements Component {
 
   /** 直接进入事件视图(/inspect events)。 */
   showEvents(): void {
-    this.mode = "events";
-    this.scroll = 0;
+    this.open("events");
     const idx = filteredIndices(this.events(), this.eventFilter);
     this.eventSelected = idx.at(-1) ?? 0;
   }
 
   /** 直接进入压缩对照(/inspect compactions)。 */
   showCompactions(): void {
-    this.mode = "compactions";
-    this.scroll = 0;
+    this.open("compactions");
     this.compactionSelected = Math.max(0, this.compactions().length - 1);
   }
 
   /** 直接进入时间线页(/inspect timeline),从最新的回合开始。 */
   showTimeline(): void {
-    this.mode = "timeline";
-    this.scroll = 0;
+    this.open("timeline");
     this.openTurn(-1);
   }
 
@@ -334,8 +367,7 @@ export class RequestInspector implements Component {
       0,
       lastIndexWhere(starts, (start) => start <= rec.index),
     );
-    this.mode = "timeline";
-    this.scroll = 0;
+    this.open("timeline");
     this.openTurn(turn === starts.length - 1 ? -1 : turn);
     this.timelineTarget = rec.index;
   }
@@ -395,8 +427,6 @@ export class RequestInspector implements Component {
     return true;
   }
 
-  /** 画着的那一页;与 render 要画的不同就说明离开了。 */
-  private shownPage: InspectorPage | undefined;
   /** 离开概览页;检视器关掉与界面停止时由宿主调用。 */
   leavePage(next?: InspectorPage): void {
     if (this.shownPage === next) return;
@@ -411,14 +441,10 @@ export class RequestInspector implements Component {
   }
 
   private openPage(at: number): void {
-    this.mode = "page";
-    this.scroll = 0;
+    this.open("page");
     this.pageSelected = at;
     this.pageCache = undefined;
   }
-
-  private messageSelected = 0;
-  private actionSelected: ContextAction = "view";
 
   /** 直接定位到第 n 次请求的某个分区(/inspect raw N → 接收分区)。没有该请求返回 false。 */
   showRequest(n: number, section: Section): boolean {
@@ -427,16 +453,14 @@ export class RequestInspector implements Component {
     if (idx < 0) return false;
     this.selected = idx;
     this.section = section;
-    this.mode = "detail";
-    this.scroll = 0;
+    this.open("detail");
     this.detailFromTimeline = false;
     return true;
   }
 
   /** 按来源定位最近消息;摘要的显示位置不代表其事件顺序。不给目标则落在最后一条。 */
   showComposition(at?: number): void {
-    this.mode = "composition";
-    this.scroll = 0;
+    this.open("composition");
     this.busyNote = undefined;
     const rows = this.workbench().rows;
     let pick = -1;
@@ -609,6 +633,11 @@ export class RequestInspector implements Component {
     this.lineCache.clear();
   }
 
+  private open(mode: Mode): void {
+    this.mode = mode;
+    this.scroll = 0;
+  }
+
   private switchSession(direction: -1 | 1): void {
     const n = this.sessions().length;
     if (n <= 1) return;
@@ -656,63 +685,6 @@ export class RequestInspector implements Component {
     this.busyNote = undefined;
   }
 
-  private prepareBodies(rec: RequestRecord | undefined): boolean {
-    if (!rec) return false;
-    const events = this.events();
-    const saved =
-      this.section === 3
-        ? undefined
-        : this.sessions()[this.sessionIndex]?.recordingFor?.(rec.index, "received");
-    this.bodyEvidence =
-      this.section === 3 ? "reconstructed from events" : "response and tool evidence";
-    const prior = previousConversation(this.records(), rec.n - 1);
-    const previous = prior && this.section === 3 ? requestMessages(events, prior.index) : undefined;
-    if (this.section === 3) {
-      const reader = this.sessions()[this.sessionIndex]?.recordingFor;
-      const wire = reader?.(rec.index, "wire");
-      const priorWire = prior ? reader?.(prior.index, "wire") : undefined;
-      const captured = (recording: RequestRecording | undefined) =>
-        !recording?.error && recording?.bodies.length
-          ? {
-              origin: "captured" as const,
-              body: recording.bodies[recording.bodies.length - 1] as string,
-            }
-          : undefined;
-      const comparison = requestComparisonLines(
-        prior && {
-          ...requestSnapshot(events, prior.index, undefined, captured(priorWire)),
-          n: prior.n,
-        },
-        requestSnapshot(events, rec.index, undefined, captured(wire)),
-      );
-      this.bodyEvidence += `\n${comparison.join("\n")}`;
-    }
-    const blocks =
-      this.section === 3
-        ? (() => {
-            const input = requestInput(events, rec.index);
-            return [
-              ...(input.native ? [nativeInputBlock(input.native)] : []),
-              ...inputBlocks(
-                input.messages,
-                systemAt(events, rec.request.body?.prefixEvents ?? rec.index),
-                previous,
-              ),
-            ];
-          })()
-        : receivedBlocks(rec, saved);
-    if (this.section === 3 && blocks[0]) {
-      const changed = rec.before.filter(
-        (e) => e.type === "context/edit" || e.type === "context/drop" || e.type === "compaction",
-      );
-      if (changed.length)
-        blocks[0].meta += ` · ${[...new Set(changed.map((e) => e.type))].join(", ")} before this request; 2 decisions`;
-    }
-    if (saved?.error) blocks.unshift(recordingErrorBlock(saved.error));
-    this.bodies.set(`${this.sessionIndex}:${rec.index}:${this.section}`, blocks);
-    return true;
-  }
-
   private busy(): boolean {
     return this.deps.running?.() ?? false;
   }
@@ -758,377 +730,305 @@ export class RequestInspector implements Component {
     });
   }
 
+  /** 每一页怎么画、认哪些键。 */
+  private readonly pages: Record<
+    Mode,
+    { draw: (on: Canvas) => string[]; keys: (data: string) => void }
+  > = {
+    list: { draw: (on) => this.drawList(on), keys: (data) => this.listKeys(data) },
+    detail: { draw: (on) => this.drawDetail(on), keys: (data) => this.detailKeys(data) },
+    events: { draw: (on) => this.drawEvents(on), keys: (data) => this.eventsKeys(data) },
+    records: { draw: (on) => this.drawRecords(on), keys: (data) => this.recordsKeys(data) },
+    event: { draw: (on) => this.drawEvent(on), keys: (data) => this.eventKeys(data) },
+    record: { draw: (on) => this.drawEvent(on), keys: (data) => this.eventKeys(data) },
+    compactions: {
+      draw: (on) => this.drawCompactions(on),
+      keys: (data) => this.compactionsKeys(data),
+    },
+    compaction: {
+      draw: (on) => this.drawCompaction(on),
+      keys: (data) => this.compactionKeys(data),
+    },
+    timeline: { draw: (on) => this.drawTimeline(on), keys: (data) => this.timelineKeys(data) },
+    page: { draw: (on) => this.drawPage(on), keys: (data) => this.pageKeys(data) },
+    composition: { draw: (on) => this.drawContext(on), keys: (data) => this.contextKeys(data) },
+    actions: { draw: (on) => this.drawActions(on), keys: (data) => this.actionsKeys(data) },
+    message: { draw: (on) => this.drawMessage(on), keys: (data) => this.messageKeys(data) },
+    sections: { draw: (on) => this.drawSections(on), keys: (data) => this.sectionsKeys(data) },
+    covered: { draw: (on) => this.drawCovered(on), keys: (data) => this.coveredKeys(data) },
+  };
+
   handleInput(data: string): void {
-    const recs = this.records();
-    const events = this.events();
-    const comps = this.compactions();
-    const page = Math.max(1, this.lastViewport - 1);
-    const tab = pressed(data, "app.view.cycle");
-    const step = listStep(data, page);
-    // 详情视图里换到上一条或下一条;0 表示这次按键不是这对动作。
-    const item = pressed(data, "app.inspector.nextItem")
-      ? 1
-      : pressed(data, "app.inspector.previousItem")
-        ? -1
-        : 0;
-    const edit = pressed(data, "app.inspector.edit");
+    const direction = viewStep(data);
     if (
       ["list", "events", "composition", "compactions", "timeline"].includes(this.mode) &&
       this.sessions().length > 1 &&
-      (pressed(data, "app.view.previous") || pressed(data, "app.view.next"))
+      direction !== 0
     ) {
-      this.switchSession(pressed(data, "app.view.previous") ? -1 : 1);
+      this.switchSession(direction);
       if (this.mode === "composition") this.showComposition();
-      this.deps.requestRender();
-      return;
-    }
-    const scrollKeys = (): boolean => {
-      if (pressed(data, "tui.select.up")) this.scroll = Math.max(0, this.scroll - 1);
-      else if (pressed(data, "tui.select.down")) this.scroll += 1;
-      else if (pressed(data, "tui.select.pageUp")) this.scroll = Math.max(0, this.scroll - page);
-      else if (pressed(data, "tui.select.pageDown")) this.scroll += page;
-      else if (pressed(data, "app.list.first")) this.scroll = 0;
-      else if (pressed(data, "app.list.last")) this.scroll = Number.MAX_SAFE_INTEGER;
-      else return false;
-      return true;
-    };
-    switch (this.mode) {
-      case "list":
-        if (pressed(data, "tui.select.cancel")) this.deps.onClose();
-        else if (tab) this.showEvents();
-        else if (step !== undefined) this.selected = stepIndex(this.selected, step, recs.length);
-        else if (pressed(data, "tui.select.confirm") && recs.length > 0) {
-          this.mode = "detail";
-          this.scroll = 0;
-          this.detailFromTimeline = false;
-        } else if (pressed(data, "app.inspector.timeline")) {
-          const rec = recs[this.selected];
-          if (rec) this.showOnTimeline(rec);
-        }
-        break;
-      case "detail":
-        if (pressed(data, "tui.select.cancel")) {
-          this.mode = this.detailFromTimeline ? "timeline" : "list";
-          this.scroll = 0;
-        } else if (pressed(data, "app.inspector.timeline")) {
-          const rec = recs[this.selected];
-          if (rec) this.showOnTimeline(rec);
-        } else if (
-          (this.section === 3 || this.section === 6) &&
-          this.prepareBodies(recs[this.selected]) &&
-          this.bodies.handleInput(data)
-        ) {
-          // 选择与展开仅属于当前正文视图。
-        } else if (scrollKeys()) {
-          // 已处理
-        } else if (pressed(data, "app.view.previous")) this.switchSection(-1);
-        else if (pressed(data, "app.view.next")) this.switchSection(1);
-        else if (/^[1-7]$/.test(data)) {
-          this.section = Number(data) as Section;
-          this.scroll = 0;
-        } else if (item !== 0) {
-          this.selected = stepIndex(this.selected, item, recs.length);
-          this.scroll = 0;
-        }
-        break;
-      case "events":
-        if (pressed(data, "tui.select.cancel")) this.deps.onClose();
-        else if (tab) this.showCompactions();
-        else if (pressed(data, "app.inspector.previousRequest")) this.moveEvent(-1, true);
-        else if (pressed(data, "app.inspector.nextRequest")) this.moveEvent(1, true);
-        else if (pressed(data, "tui.select.up")) this.moveEvent(-1);
-        else if (pressed(data, "tui.select.down")) this.moveEvent(1);
-        else if (pressed(data, "tui.select.pageUp")) this.moveEvent(-page);
-        else if (pressed(data, "tui.select.pageDown")) this.moveEvent(page);
-        else if (pressed(data, "app.list.first"))
-          this.eventSelected = filteredIndices(events, this.eventFilter)[0] ?? 0;
-        else if (pressed(data, "app.list.last"))
-          this.eventSelected = filteredIndices(events, this.eventFilter).at(-1) ?? 0;
-        else if (/^[1-5]$/.test(data)) {
-          this.eventFilter = Number(data) as EventFilter;
-          const idx = filteredIndices(events, this.eventFilter);
-          if (!idx.includes(this.eventSelected)) {
-            const at = lastIndexWhere(idx, (i) => i <= this.eventSelected);
-            this.eventSelected = (at >= 0 ? idx[at] : idx[0]) ?? 0;
-          }
-        } else if (pressed(data, "tui.select.confirm") && events.length > 0) {
-          this.mode = "event";
-          this.scroll = 0;
-        }
-        break;
-      case "records": {
-        const group = this.recordGroup();
-        if (group?.kind !== "records") {
-          this.mode = "composition";
-          break;
-        }
-        if (pressed(data, "tui.select.cancel")) this.mode = "composition";
-        else if (step !== undefined)
-          this.eventSelected = Math.max(
-            group.from,
-            Math.min(group.upTo - 1, this.eventSelected + step),
-          );
-        else if (pressed(data, "tui.select.confirm")) {
-          this.mode = "record";
-          this.eventSection = 1;
-          this.scroll = 0;
-        }
-        break;
-      }
-      case "event":
-      case "record":
-        if (pressed(data, "tui.select.cancel")) {
-          this.mode = this.mode === "record" ? "records" : "events";
-          this.scroll = 0;
-        } else if (scrollKeys()) {
-          // 已处理
-        } else if (/^[1-3]$/.test(data)) {
-          this.eventSection = Number(data) as EventSection;
-          this.scroll = 0;
-        } else if (pressed(data, "app.view.previous")) {
-          this.eventSection = (this.eventSection === 1 ? 3 : this.eventSection - 1) as EventSection;
-          this.scroll = 0;
-        } else if (pressed(data, "app.view.next")) {
-          this.eventSection = (this.eventSection === 3 ? 1 : this.eventSection + 1) as EventSection;
-          this.scroll = 0;
-        } else if (item !== 0) {
-          const row = this.mode === "record" ? this.recordGroup() : undefined;
-          if (this.mode === "record" && row?.kind === "records")
-            this.eventSelected = Math.max(
-              row.from,
-              Math.min(row.upTo - 1, this.eventSelected + item),
-            );
-          else this.moveEvent(item);
-          this.scroll = 0;
-        }
-        break;
-      case "composition": {
-        const row = this.selectedRow();
-        if (pressed(data, "tui.select.cancel")) this.deps.onClose();
-        else if (tab) {
-          if (this.deps.pages?.length) this.openPage(0);
-          else this.mode = "list";
-          this.scroll = 0;
-        } else if (pressed(data, "tui.select.up")) this.moveRow(-1);
-        else if (pressed(data, "tui.select.down")) this.moveRow(1);
-        else if (pressed(data, "tui.select.pageUp")) this.moveRow(-page);
-        else if (pressed(data, "tui.select.pageDown")) this.moveRow(page);
-        else if (pressed(data, "app.list.first")) {
-          this.messageSelected = 0;
-          this.moveRow(0);
-        } else if (pressed(data, "app.list.last")) {
-          this.messageSelected = this.workbench().rows.length - 1;
-          this.moveRow(0);
-        } else if (edit && row?.kind === "message") {
-          const { view } = this.contextMenu(row.row);
-          const reason = this.contextReadOnlyReason() ?? view.restrictions.edit;
-          if (reason) this.busyNote = reason;
-          else if (view.actions.includes("edit")) this.deps.onAction?.("edit", row.row);
-        } else if (pressed(data, "tui.select.confirm") && row) this.enterRow(row);
-        break;
-      }
-      case "actions": {
-        const row = this.selectedRow();
-        const r = row?.kind === "message" || row?.kind === "system" ? row.row : undefined;
-        const items = r ? this.contextMenu(r).items : [];
-        const previous = this.actionSelected;
-        const selected = Math.max(
-          0,
-          items.findIndex((item) => item.action === previous),
-        );
-        if (pressed(data, "tui.select.cancel")) this.mode = "composition";
-        else if (pressed(data, "tui.select.up"))
-          this.actionSelected = items[stepIndex(selected, -1, items.length)]?.action ?? "view";
-        else if (pressed(data, "tui.select.down"))
-          this.actionSelected = items[stepIndex(selected, 1, items.length)]?.action ?? "view";
-        else if (/^[1-9]$/.test(data) && Number(data) <= items.length)
-          this.actionSelected = items[Number(data) - 1]?.action ?? "view";
-        else if (pressed(data, "tui.select.pageUp")) this.scroll = Math.max(0, this.scroll - page);
-        else if (pressed(data, "tui.select.pageDown")) this.scroll += page;
-        else if (pressed(data, "tui.select.confirm") && r) {
-          const item = items.find((item) => item.action === this.actionSelected);
-          if (item?.action === "view") {
-            this.mode = "message";
-            this.scroll = 0;
-          } else if (item) {
-            this.mode = "composition";
-            this.deps.onAction?.(item.action, r);
-          }
-        }
-        if (previous !== this.actionSelected) this.scroll = 0;
-        break;
-      }
-      case "message": {
-        if (pressed(data, "tui.select.cancel")) {
-          this.mode = "composition";
-          this.scroll = 0;
-        } else if (scrollKeys()) {
-          // 已处理
-        } else if (item !== 0) {
-          this.moveRow(item);
-          const row = this.selectedRow();
-          if (row?.kind !== "message" && row?.kind !== "system") this.mode = "composition";
-          this.scroll = 0;
-        }
-        break;
-      }
-      case "sections": {
-        const view = this.sections();
-        const n = view.fields.length;
-        if (pressed(data, "tui.select.cancel")) this.mode = "composition";
-        else if (step !== undefined)
-          this.sectionSelected = stepIndex(this.sectionSelected, step, n);
-        else if (/^[1-9]$/.test(data) && Number(data) <= n) this.sectionSelected = Number(data) - 1;
-        else if (pressed(data, "app.inspector.addSection") && !this.contentBlocks) {
-          if (view.restrictions.edit) this.busyNote = view.restrictions.edit;
-          else this.deps.onSection?.(this.systemTarget, "custom", "add");
-        } else if (pressed(data, "tui.select.confirm") || edit) {
-          const section = view.fields[this.sectionSelected];
-          const reason = this.contentBlocks
-            ? (section?.readOnlyReason ?? view.restrictions.edit)
-            : view.restrictions[edit ? "edit" : "toggle-section"];
-          if (reason) this.busyNote = reason;
-          else if (this.contentBlocks && section?.block !== undefined)
-            this.deps.onBlock?.(this.systemTarget, section.block);
-          else if (section?.section)
-            this.deps.onSection?.(this.systemTarget, section.section, edit ? "edit" : "toggle");
-        }
-        break;
-      }
-      case "covered":
-        if (pressed(data, "tui.select.cancel")) {
-          this.mode = "composition";
-          this.scroll = 0;
-        } else scrollKeys();
-        break;
-      case "compactions":
-        if (pressed(data, "tui.select.cancel")) this.deps.onClose();
-        else if (tab) this.showTimeline();
-        else if (step !== undefined)
-          this.compactionSelected = stepIndex(this.compactionSelected, step, comps.length);
-        else if (pressed(data, "tui.select.confirm") && comps.length > 0) {
-          this.mode = "compaction";
-          this.compactionSection = 1;
-          this.scroll = 0;
-        }
-        break;
-      case "timeline":
-        if (pressed(data, "tui.select.cancel")) this.deps.onClose();
-        else if (tab) this.showComposition();
-        else if (pressed(data, "tui.select.confirm")) this.openTimelineRow();
-        else if (item !== 0) {
-          const n = turnStarts(events).length;
-          const at = this.timelineTurn < 0 ? n - 1 : this.timelineTurn;
-          const next = Math.max(0, Math.min(n - 1, at + item));
-          this.openTurn(next >= n - 1 ? -1 : next);
-        } else if (pressed(data, "app.inspector.zoomIn")) this.timelineZoom += 1;
-        else if (pressed(data, "app.inspector.zoomOut"))
-          this.timelineZoom = Math.max(0, this.timelineZoom - 1);
-        else if (step !== undefined)
-          this.timelineRow = stepIndex(
-            this.timelineRow,
-            step,
-            this.timelineCache?.timeline?.rows.length ?? 0,
-          );
-        break;
-      case "page": {
-        const count = this.deps.pages?.length ?? 0;
-        if (pressed(data, "tui.select.cancel")) this.deps.onClose();
-        else if (tab) {
-          this.mode = "list";
-          this.scroll = 0;
-        } else if (scrollKeys()) {
-          // 已处理
-        } else if (pressed(data, "app.view.previous") || pressed(data, "app.view.next")) {
-          const step = pressed(data, "app.view.previous") ? -1 : 1;
-          this.openPage((this.pageSelected + step + count) % count);
-        } else if (/^[0-9]$/.test(data) && (Number(data) || 10) <= count)
-          this.openPage((Number(data) || 10) - 1);
-        break;
-      }
-      case "compaction":
-        if (pressed(data, "tui.select.cancel")) {
-          this.mode = "compactions";
-          this.scroll = 0;
-        } else if (scrollKeys()) {
-          // 已处理
-        } else if (/^[1-4]$/.test(data)) {
-          this.compactionSection = Number(data) as CompactionSection;
-          this.scroll = 0;
-        } else if (pressed(data, "app.view.previous")) {
-          this.compactionSection = (
-            this.compactionSection === 1 ? 4 : this.compactionSection - 1
-          ) as CompactionSection;
-          this.scroll = 0;
-        } else if (pressed(data, "app.view.next")) {
-          this.compactionSection = (
-            this.compactionSection === 4 ? 1 : this.compactionSection + 1
-          ) as CompactionSection;
-          this.scroll = 0;
-        } else if (item !== 0) {
-          this.compactionSelected = stepIndex(this.compactionSelected, item, comps.length);
-          this.scroll = 0;
-        }
-        break;
-    }
+    } else this.pages[this.mode].keys(data);
     this.deps.requestRender();
   }
 
-  /** 工作台里按 Enter:按行的种类分派。 */
-  private enterRow(row: WorkbenchRow): void {
-    switch (row.kind) {
-      case "records":
-        this.mode = "records";
-        this.eventSelected = row.from;
-        this.eventSection = 1;
-        this.scroll = 0;
-        return;
-      case "message":
-        if (row.row.stages.some((s) => s.startsWith("summary"))) {
-          const comps = this.compactions();
-          const k = comps.findIndex((cmp) => cmp.index === row.row.event);
-          if (k >= 0) {
-            this.compactionSelected = k;
-            this.compactionSection = 1;
-            this.mode = "compaction";
-            this.scroll = 0;
-            return;
-          }
-        }
-        this.mode = "actions";
-        this.actionSelected = "view";
-        this.scroll = 0;
-        return;
-      case "system":
-        if (this.contextReadOnlyReason()) {
-          this.mode = "message";
-          this.scroll = 0;
-          return;
-        }
-        this.mode = "sections";
-        this.contentBlocks = false;
-        this.systemTarget = row.row.event;
-        this.sectionSelected = 0;
-        this.busyNote = undefined;
-        return;
-      case "tools":
-        if (this.contextReadOnlyReason()) this.busyNote = this.contextReadOnlyReason();
-        else this.deps.onTools?.();
-        return;
-      case "covered":
-        this.mode = "covered";
-        this.scroll = 0;
-        return;
-      case "dropped":
-      case "prefix":
-        return;
+  render(width: number): string[] {
+    this.leavePage(this.mode === "page" ? this.deps.pages?.[this.pageSelected] : undefined);
+    const provider = this.deps.currentProvider?.();
+    const locator = this.deps.currentModelLocator?.();
+    if (provider !== this.cacheProvider || locator !== this.cacheModelLocator) {
+      this.lineCache.clear();
+      this.wbCache = undefined;
+      this.cacheProvider = provider;
+      this.cacheModelLocator = locator;
+    }
+    const inner = Math.max(20, width) - 2;
+    return this.pages[this.mode].draw({
+      inner,
+      rows: Math.max(8, this.deps.rows()),
+      pad: (line) => ` ${truncateToWidth(line, inner, undefined, true)} `,
+      rule: c.subtle("─".repeat(inner)),
+    });
+  }
+
+  // ---------- 请求列表 ----------
+
+  private drawList(on: Canvas): string[] {
+    const { inner, rows, pad, rule } = on;
+    const recs = this.records();
+    const table = requestTable(recs, { width: inner, prefix: (rec) => this.prefixState(rec) });
+    const count = `${c.bold(c.text("Requests"))}  ${c.muted(plural(recs.length, "request"))}`;
+    const legend = `${count}  ${c.subtle("█ cached ░ read again")}`;
+    const head = this.withSession(on, spread(legend, this.place(), inner) ? legend : count, [
+      pad(c.subtle(table.header)),
+      pad(rule),
+    ]);
+    const foot = [
+      pad(rule),
+      ...controls(
+        on,
+        `${K.move} choose · ${K.enter} open · ${keyLabel("app.inspector.timeline")} timeline · ${K.page} page · ${K.tab} events${this.sessionHint()} · ${K.esc} back`,
+      ),
+    ];
+    const viewport = rows - head.length - foot.length;
+    this.lastViewport = viewport;
+    let body: string[];
+    if (recs.length === 0) body = [pad(c.subtle("No requests yet. Send a message first."))];
+    else {
+      const start = windowStart(this.selected, recs.length, viewport);
+      body = recs
+        .slice(start, start + viewport)
+        .map((rec, i) => pad(table.row(rec, start + i === this.selected)));
+    }
+    return [...head, ...fill(on, body, viewport), ...foot];
+  }
+
+  private listKeys(data: string): void {
+    const step = listStep(data, this.pageSize());
+    const recs = this.records();
+    if (pressed(data, "tui.select.cancel")) this.deps.onClose();
+    else if (pressed(data, "app.view.cycle")) this.showEvents();
+    else if (step !== undefined) this.selected = stepIndex(this.selected, step, recs.length);
+    else if (pressed(data, "tui.select.confirm") && recs.length > 0) {
+      this.open("detail");
+      this.detailFromTimeline = false;
+    } else if (pressed(data, "app.inspector.timeline")) {
+      const rec = recs[this.selected];
+      if (rec) this.showOnTimeline(rec);
     }
   }
 
-  private switchSection(step: number): void {
-    const next = this.section + step;
-    this.section = (next < 1 ? 7 : next > 7 ? 1 : next) as Section;
-    this.scroll = 0;
+  // ---------- 请求详情 ----------
+
+  private drawDetail(on: Canvas): string[] {
+    const { inner, pad, rule } = on;
+    const recs = this.records();
+    const rec = recs[this.selected];
+    if (!rec) {
+      this.mode = "list";
+      return this.pages.list.draw(on);
+    }
+    const tabs = this.tabs(SECTIONS, this.section, inner);
+    const title = this.requestTitle(rec, inner);
+    if (this.prepareBodies(rec)) return this.drawBodies(on, rec, title, tabs);
+    const head = [...this.titled(on, title), pad(tabs), pad(rule)];
+    const build = () => wrapLines(this.sectionLines(rec, this.section, inner), inner);
+    // 旁路流在请求完成前持续变化,不一定追加内核事件。仅正在查看的实录分区跳过缓存。
+    const streaming =
+      !rec.response &&
+      !rec.error &&
+      !rec.usage &&
+      !rec.compaction &&
+      [1, 4, 5, 6].includes(this.section);
+    const content = streaming
+      ? build()
+      : this.cached(this.cacheKey(on, `detail:${rec.index}:${this.section}`), build);
+    return this.scrollable(
+      on,
+      head,
+      content,
+      inner < 88
+        ? `${K.move} scroll · ${pairLabel("app.inspector.previousItem", "app.inspector.nextItem", " ")} request · ${K.esc} back`
+        : `${K.move} scroll · ${K.page} · ${K.sides} or 1–7 section · ${pairLabel("app.inspector.previousItem", "app.inspector.nextItem", " ")} request · ${keyLabel("app.inspector.timeline")} timeline · ${K.esc} back`,
+    );
+  }
+
+  private requestTitle(rec: RequestRecord, inner: number): string {
+    // 窄屏按次序去掉供应商名、总数、模型名;前缀与缓存总是写全,它们是这一行的结论。
+    const { model } = rec.request;
+    const named = (total: boolean, who: string) =>
+      [
+        c.bold(c.text(`Request #${rec.n}`)) +
+          (total ? c.subtle(` of ${this.records().length}`) : ""),
+        ...(who ? [c.text(who)] : []),
+        c.muted(prefixCacheLabel(this.prefixState(rec), rec)),
+      ].join("  ");
+    const titles = [
+      ...(rec.request.provider ? [named(true, `${rec.request.provider}/${model}`)] : []),
+      named(true, model),
+      named(false, model),
+      named(false, ""),
+    ];
+    return titles.find((text) => visibleWidth(text) <= inner) ?? named(false, "");
+  }
+
+  /** 发送与接收两个分区:正文按块折叠,由正文浏览器选择与展开。 */
+  private drawBodies(on: Canvas, rec: RequestRecord, title: string, tabs: string): string[] {
+    const { inner, rows, pad, rule } = on;
+    const headline = this.titled(on, title);
+    const body = this.bodies.render(inner);
+    const action = `${K.move} block · ${K.enter} ${body.action} · ${K.page.replace("/Pg", "/")} read${rows < SHORT ? "" : ` · ${pairLabel("app.inspector.previousItem", "app.inspector.nextItem", " ")} request`} · ${K.esc} back`;
+    const context = body.context
+      ? truncateToWidth(
+          visibleWidth(`${body.position} · ${body.context}`) <= inner
+            ? `${body.position} · ${body.context}`
+            : body.context,
+          inner,
+        )
+      : `${body.position} · ${this.bodyEvidence}`;
+    const evidence = wrapTextWithAnsi(c.muted(context), inner);
+    const cache =
+      this.section === 3
+        ? cacheUsageLines(requestUsage(rec), inner).flatMap((line) =>
+            wrapTextWithAnsi(c.muted(line), inner),
+          )
+        : [];
+    // 先给身份、选中目标、块列表及真实换行后的操作提示留位置;块列表至少占屏幕的一半。
+    // 次要信息按优先级整组加入,渲染时仍保持原来的阅读顺序;放不下的组移到块列表末尾,滚动可读。
+    const footerHeight = scrollFooter(action, rows, inner, body.lines.length).length;
+    let room = Math.max(0, rows - footerHeight - 2 - Math.max(2, Math.ceil(rows / 2)));
+    // 说明行放不下就移到块列表末尾;页签、分隔线和焦点提示是界面框架,放不下就不画。
+    const moved: string[] = [];
+    const takeRows = (lines: string[], movable = true): string[] => {
+      if (lines.length > room) {
+        if (movable) moved.push(...lines);
+        return [];
+      }
+      room -= lines.length;
+      return lines.map(pad);
+    };
+    const sectionHead = takeRows([tabs], false);
+    const origin = takeRows(evidence.slice(0, 1));
+    const definitions = takeRows(evidence.slice(1));
+    const measured = takeRows(cache.slice(0, 1));
+    const scale = takeRows(cache.slice(1));
+    const separator = takeRows([rule], false);
+    const bodyHead = [
+      // 怎样回去自占一行时,放得下才画。
+      ...(headline.length === 1 || room >= 1 ? headline : [pad(title)]),
+      ...sectionHead,
+      ...origin,
+      ...definitions,
+      ...measured,
+      ...scale,
+      pad(
+        c.text(
+          `Selected · ${body.selected} · ${body.action === "collapse" ? "expanded" : "collapsed"}`,
+        ),
+      ),
+      ...separator,
+    ];
+    const lines = moved.length
+      ? [...body.lines, "", c.muted(`── Request notes (moved here for space) ──`), ...moved]
+      : body.lines;
+    return this.scrollable(on, bodyHead, lines, action, body.focus);
+  }
+
+  private detailKeys(data: string): void {
+    const item = itemStep(data);
+    const direction = viewStep(data);
+    const recs = this.records();
+    if (pressed(data, "tui.select.cancel")) {
+      this.mode = this.detailFromTimeline ? "timeline" : "list";
+      this.scroll = 0;
+    } else if (pressed(data, "app.inspector.timeline")) {
+      const rec = recs[this.selected];
+      if (rec) this.showOnTimeline(rec);
+    } else if (this.prepareBodies(recs[this.selected]) && this.bodies.handleInput(data)) {
+      // 选择与展开仅属于当前正文视图。
+    } else if (this.scrollKeys(data)) {
+      // 已处理
+    } else if (direction !== 0) {
+      this.section = cycled(this.section, direction, SECTIONS.length);
+      this.scroll = 0;
+    } else if (/^[1-7]$/.test(data)) {
+      this.section = Number(data) as Section;
+      this.scroll = 0;
+    } else if (item !== 0) {
+      this.selected = stepIndex(this.selected, item, recs.length);
+      this.scroll = 0;
+    }
+  }
+
+  /** 发送与接收两个分区的正文块交给浏览器;其余分区与没有请求时返回 false。 */
+  private prepareBodies(rec: RequestRecord | undefined): boolean {
+    if (!rec || (this.section !== 3 && this.section !== 6)) return false;
+    let blocks: BodyBlock[];
+    if (this.section === 3) blocks = this.sentBlocks(rec);
+    else {
+      const saved = this.recordingFor(rec.index, "received");
+      this.bodyEvidence = "response and tool evidence";
+      blocks = receivedBlocks(rec, saved);
+    }
+    this.bodies.set(`${this.sessionIndex}:${rec.index}:${this.section}`, blocks);
+    return true;
+  }
+
+  /** 发送分区:这次请求的输入,与上一次对话请求比较;有实录时用实录的 HTTP 正文比。 */
+  private sentBlocks(rec: RequestRecord): BodyBlock[] {
+    const events = this.events();
+    const prior = previousConversation(this.records(), rec.n - 1);
+    const captured = (index: number) => {
+      const recording = this.recordingFor(index, "wire");
+      const body = recording?.error ? undefined : recording?.bodies.at(-1);
+      return body === undefined ? undefined : { origin: "captured" as const, body };
+    };
+    const comparison = requestComparisonLines(
+      prior && {
+        ...requestSnapshot(events, prior.index, undefined, captured(prior.index)),
+        n: prior.n,
+      },
+      requestSnapshot(events, rec.index, undefined, captured(rec.index)),
+    );
+    this.bodyEvidence = `reconstructed from events\n${comparison.join("\n")}`;
+    const input = requestInput(events, rec.index);
+    const blocks = [
+      ...(input.native ? [nativeInputBlock(input.native)] : []),
+      ...inputBlocks(
+        input.messages,
+        systemAt(events, rec.request.body?.prefixEvents ?? rec.index),
+        prior && requestMessages(events, prior.index),
+      ),
+    ];
+    const changed = rec.before.filter(
+      (e) => e.type === "context/edit" || e.type === "context/drop" || e.type === "compaction",
+    );
+    if (blocks[0] && changed.length)
+      blocks[0].meta += ` · ${[...new Set(changed.map((e) => e.type))].join(", ")} before this request; 2 decisions`;
+    return blocks;
+  }
+
+  private recordingFor(index: number, section: RecordingSection): RequestRecording | undefined {
+    return this.sessions()[this.sessionIndex]?.recordingFor?.(index, section);
   }
 
   private providerFor(requestIndex: number): Provider | undefined {
@@ -1147,9 +1047,7 @@ export class RequestInspector implements Component {
   sectionLines(rec: RequestRecord, section: Section, width = 98): string[] {
     const events = this.events();
     const part = section === 4 || section === 5 ? "wire" : section === 1 ? "summary" : undefined;
-    const recording = part
-      ? this.sessions()[this.sessionIndex]?.recordingFor?.(rec.index, part)
-      : undefined;
+    const recording = part && this.recordingFor(rec.index, part);
     const input = requestInput(events, rec.index);
     const messages = input.messages;
     const defs = toolDefinitionsForRequest(events, rec.index);
@@ -1213,6 +1111,944 @@ export class RequestInspector implements Component {
     }
   }
 
+  // ---------- 事件列表 ----------
+
+  private drawEvents(on: Canvas): string[] {
+    const { inner, rows, pad, rule } = on;
+    const events = this.events();
+    const idx = filteredIndices(events, this.eventFilter);
+    // 窄屏两行一条:一句话占满第二行,不被短列挤成几个字。
+    const narrow = inner < 88;
+    const count = c.muted(plural(events.length, "event"));
+    // 事件页的 ←/→ 切会话,筛选只认数字键。
+    const tabs = this.tabs(EVENT_FILTERS, this.eventFilter, inner, "1–5 filter");
+    const head = this.withSession(on, `${c.bold(c.text("Events"))}  ${count}`, [
+      pad(tabs),
+      pad(c.subtle(eventHeader(inner, narrow))),
+      pad(rule),
+    ]);
+    const foot = [
+      pad(rule),
+      ...controls(
+        on,
+        `${K.move} choose · ${K.enter} open · 1–5 filter · ${pairLabel("app.inspector.previousRequest", "app.inspector.nextRequest", "")} request · ${K.page} page · ${K.tab} compactions${this.sessionHint()} · ${K.esc} back`,
+      ),
+    ];
+    const viewport = rows - head.length - foot.length;
+    // 窄屏一条占两行;分页按实际放得下的条目数。
+    const pageItems = narrow ? Math.max(1, Math.floor(viewport / 2)) : viewport;
+    this.lastViewport = pageItems;
+    // 请求前空一行:条目里 undefined 就是空行。
+    const entries: (number | undefined)[] = [];
+    for (const i of idx) {
+      if (events[i]?.type === "request" && entries.length > 0) entries.push(undefined);
+      entries.push(i);
+    }
+    let body: string[];
+    if (entries.length === 0) body = [pad(c.subtle("no events match this filter"))];
+    else {
+      const records = this.records();
+      const facts = projectionFacts(events);
+      const selPos = Math.max(0, entries.indexOf(this.eventSelected));
+      const start = windowStart(selPos, entries.length, pageItems);
+      body = entries
+        .slice(start, start + pageItems)
+        .flatMap((i) =>
+          i === undefined
+            ? [pad("")]
+            : eventLine(events, i, {
+                selected: i === this.eventSelected,
+                width: inner,
+                narrow,
+                records,
+                facts,
+              }).map(pad),
+        )
+        .slice(0, viewport);
+    }
+    return [...head, ...fill(on, body, viewport), ...foot];
+  }
+
+  private eventsKeys(data: string): void {
+    const page = this.pageSize();
+    const events = this.events();
+    if (pressed(data, "tui.select.cancel")) this.deps.onClose();
+    else if (pressed(data, "app.view.cycle")) this.showCompactions();
+    else if (pressed(data, "app.inspector.previousRequest")) this.moveEvent(-1, true);
+    else if (pressed(data, "app.inspector.nextRequest")) this.moveEvent(1, true);
+    else if (pressed(data, "tui.select.up")) this.moveEvent(-1);
+    else if (pressed(data, "tui.select.down")) this.moveEvent(1);
+    else if (pressed(data, "tui.select.pageUp")) this.moveEvent(-page);
+    else if (pressed(data, "tui.select.pageDown")) this.moveEvent(page);
+    else if (pressed(data, "app.list.first"))
+      this.eventSelected = filteredIndices(events, this.eventFilter)[0] ?? 0;
+    else if (pressed(data, "app.list.last"))
+      this.eventSelected = filteredIndices(events, this.eventFilter).at(-1) ?? 0;
+    else if (/^[1-5]$/.test(data)) {
+      this.eventFilter = Number(data) as EventFilter;
+      const idx = filteredIndices(events, this.eventFilter);
+      if (!idx.includes(this.eventSelected)) {
+        const at = lastIndexWhere(idx, (i) => i <= this.eventSelected);
+        this.eventSelected = (at >= 0 ? idx[at] : idx[0]) ?? 0;
+      }
+    } else if (pressed(data, "tui.select.confirm") && events.length > 0) {
+      this.open("event");
+    }
+  }
+
+  // ---------- 工作台里折叠的日志记录 ----------
+
+  private drawRecords(on: Canvas): string[] {
+    const { rows, pad, rule } = on;
+    const events = this.events();
+    const group = this.recordGroup();
+    if (group?.kind !== "records") {
+      this.mode = "composition";
+      return this.pages.composition.draw(on);
+    }
+    this.eventSelected = Math.max(group.from, Math.min(group.upTo - 1, this.eventSelected));
+    const head = [
+      pad(c.bold(c.text(`Log records #${group.from}–#${group.upTo - 1}`))),
+      pad(c.subtle("Not extra model messages")),
+      pad(rule),
+    ];
+    const foot = [
+      pad(rule),
+      ...controls(on, `${K.move} choose · ${K.enter} open · ${K.page} page · ${K.esc} back`),
+    ];
+    const viewport = rows - head.length - foot.length;
+    this.lastViewport = viewport;
+    const offset = windowStart(this.eventSelected - group.from, group.upTo - group.from, viewport);
+    const body: string[] = [];
+    for (
+      let i = group.from + offset;
+      i < Math.min(group.upTo, group.from + offset + viewport);
+      i++
+    ) {
+      const e = events[i];
+      if (!e) continue;
+      const kind = e.type === "ext/event" ? e.kind : e.type;
+      const summary = eventSummary(events, i, this.records()).text;
+      const duplicate = e.type === "ext/event" && summary === `${e.source} · ${e.kind}`;
+      const text = `#${i}  ${kind}${duplicate ? "" : ` · ${summary}`}`;
+      body.push(
+        pad(i === this.eventSelected ? selectedText(`${G.cursor} ${text}`) : `  ${c.muted(text)}`),
+      );
+    }
+    return [...head, ...fill(on, body, viewport), ...foot];
+  }
+
+  private recordsKeys(data: string): void {
+    const step = listStep(data, this.pageSize());
+    const group = this.recordGroup();
+    if (group?.kind !== "records") {
+      this.mode = "composition";
+      return;
+    }
+    if (pressed(data, "tui.select.cancel")) this.mode = "composition";
+    else if (step !== undefined)
+      this.eventSelected = Math.max(
+        group.from,
+        Math.min(group.upTo - 1, this.eventSelected + step),
+      );
+    else if (pressed(data, "tui.select.confirm")) {
+      this.mode = "record";
+      this.eventSection = 1;
+      this.scroll = 0;
+    }
+  }
+
+  // ---------- 事件详情;从折叠的日志记录打开时是 record ----------
+
+  private drawEvent(on: Canvas): string[] {
+    const { inner, pad, rule } = on;
+    const events = this.events();
+    const e = events[this.eventSelected];
+    const idx = filteredIndices(events, this.eventFilter);
+    const pos = idx.indexOf(this.eventSelected);
+    const group = this.mode === "record" ? this.recordGroup() : undefined;
+    if (this.mode === "record" && !group) {
+      this.mode = "composition";
+      return this.pages.composition.draw(on);
+    }
+    const position =
+      group?.kind === "records"
+        ? `${this.eventSelected - group.from + 1}/${group.upTo - group.from}`
+        : `${pos + 1}/${idx.length}`;
+    const kind = e?.type === "ext/event" ? `${e.source}/${e.kind}` : (e?.type ?? "");
+    const title = `${c.bold(c.text(`Event #${this.eventSelected}`))}  ${c.text(kind)}  ${group || !e ? "" : `${c.subtle(clock(e.at))}  `}${c.subtle(`(${position})`)}`;
+    const head = [
+      ...(group
+        ? [pad(title), pad(c.subtle("Log record · not in current input"))]
+        : this.titled(on, title)),
+      pad(this.tabs(EVENT_SECTIONS, this.eventSection, inner)),
+      pad(rule),
+    ];
+    const content = this.cached(
+      this.cacheKey(on, `event:${this.eventSelected}:${this.eventSection}`),
+      () => {
+        const lines =
+          this.eventSection === 1
+            ? eventViewLines(
+                events,
+                this.eventSelected,
+                this.sessions()[this.sessionIndex]?.recordingDirectory,
+                this.records(),
+                inner,
+              )
+            : this.eventSection === 2
+              ? eventLines(events, this.eventSelected)
+              : projectionLines(events, this.eventSelected, this.deps.currentProvider?.(), inner);
+        return wrapLines(lines, inner);
+      },
+    );
+    return this.scrollable(
+      on,
+      head,
+      content,
+      `${K.move} scroll · ${K.page} page · 1–3 section · ${pairLabel("app.inspector.previousItem", "app.inspector.nextItem", " ")} event · ${K.esc} back`,
+    );
+  }
+
+  private eventKeys(data: string): void {
+    const item = itemStep(data);
+    const direction = viewStep(data);
+    if (pressed(data, "tui.select.cancel")) {
+      this.mode = this.mode === "record" ? "records" : "events";
+      this.scroll = 0;
+    } else if (this.scrollKeys(data)) {
+      // 已处理
+    } else if (/^[1-3]$/.test(data)) {
+      this.eventSection = Number(data) as EventSection;
+      this.scroll = 0;
+    } else if (direction !== 0) {
+      this.eventSection = cycled(this.eventSection, direction, EVENT_SECTIONS.length);
+      this.scroll = 0;
+    } else if (item !== 0) {
+      const row = this.mode === "record" ? this.recordGroup() : undefined;
+      if (this.mode === "record" && row?.kind === "records")
+        this.eventSelected = Math.max(row.from, Math.min(row.upTo - 1, this.eventSelected + item));
+      else this.moveEvent(item);
+      this.scroll = 0;
+    }
+  }
+
+  // ---------- 压缩列表 ----------
+
+  private drawCompactions(on: Canvas): string[] {
+    const { inner, rows, pad, rule } = on;
+    const events = this.events();
+    const comps = this.compactions();
+    const title = `${c.bold(c.text("Compactions"))}  ${c.muted(plural(comps.length, "compaction"))}`;
+    const head = this.withSession(on, title, [
+      pad(
+        c.subtle("  #    time      replaced → stored summary · ratio, cleared results, strategy"),
+      ),
+      pad(rule),
+    ]);
+    const foot = [
+      pad(rule),
+      ...controls(
+        on,
+        `${comps.length ? `${K.move} choose · ${K.enter} open · ${K.page} page · ` : ""}${K.tab} timeline${this.sessionHint()} · ${K.esc} back`,
+      ),
+    ];
+    const viewport = rows - head.length - foot.length;
+    this.lastViewport = viewport;
+    let body: string[];
+    if (comps.length === 0)
+      body = wrapTextWithAnsi(
+        c.subtle(
+          "No compactions yet. Come back after the context nears the threshold, or /compact.",
+        ),
+        inner,
+      ).map(pad);
+    else {
+      const start = windowStart(this.compactionSelected, comps.length, viewport);
+      body = comps
+        .slice(start, start + viewport)
+        .map((r, i) => pad(compactionRow(events, r, start + i === this.compactionSelected)));
+    }
+    return [...head, ...fill(on, body, viewport), ...foot];
+  }
+
+  private compactionsKeys(data: string): void {
+    const step = listStep(data, this.pageSize());
+    const comps = this.compactions();
+    if (pressed(data, "tui.select.cancel")) this.deps.onClose();
+    else if (pressed(data, "app.view.cycle")) this.showTimeline();
+    else if (step !== undefined)
+      this.compactionSelected = stepIndex(this.compactionSelected, step, comps.length);
+    else if (pressed(data, "tui.select.confirm") && comps.length > 0) {
+      this.mode = "compaction";
+      this.compactionSection = 1;
+      this.scroll = 0;
+    }
+  }
+
+  // ---------- 压缩对照 ----------
+
+  private drawCompaction(on: Canvas): string[] {
+    const { inner, pad, rule } = on;
+    const events = this.events();
+    const comps = this.compactions();
+    const rec = comps[this.compactionSelected];
+    if (!rec) {
+      this.mode = "compactions";
+      return this.pages.compactions.draw(on);
+    }
+    const tabs = this.tabs(COMPACTION_SECTIONS, this.compactionSection);
+    const title = `${c.bold(c.text(`Compaction #${rec.n}`))}  ${c.text(visibleSourceText(strategyLabel(rec.event.strategy)))}  ${c.subtle(visibleSourceText(clock(rec.event.at)))}  ${c.subtle(`(${this.compactionSelected + 1}/${comps.length})`)}`;
+    const head = [...this.titled(on, title), pad(tabs), pad(rule)];
+    const content = this.cached(
+      this.cacheKey(on, `compaction:${rec.index}:${this.compactionSection}`),
+      () => wrapLines(compactionLines(events, rec, this.compactionSection, inner), inner),
+    );
+    return this.scrollable(
+      on,
+      head,
+      content,
+      `${K.move} scroll · ${K.page} · ${K.sides} or 1–4 section · ${pairLabel("app.inspector.previousItem", "app.inspector.nextItem", " ")} compaction · ${K.esc} back`,
+    );
+  }
+
+  private compactionKeys(data: string): void {
+    const item = itemStep(data);
+    const direction = viewStep(data);
+    const comps = this.compactions();
+    if (pressed(data, "tui.select.cancel")) {
+      this.open("compactions");
+    } else if (this.scrollKeys(data)) {
+      // 已处理
+    } else if (/^[1-4]$/.test(data)) {
+      this.compactionSection = Number(data) as CompactionSection;
+      this.scroll = 0;
+    } else if (direction !== 0) {
+      this.compactionSection = cycled(
+        this.compactionSection,
+        direction,
+        COMPACTION_SECTIONS.length,
+      );
+      this.scroll = 0;
+    } else if (item !== 0) {
+      this.compactionSelected = stepIndex(this.compactionSelected, item, comps.length);
+      this.scroll = 0;
+    }
+  }
+
+  // ---------- 时间线 ----------
+
+  private drawTimeline(on: Canvas): string[] {
+    const { inner, rows, pad, rule } = on;
+    const events = this.events();
+    const starts = turnStarts(events);
+    const n = starts.length;
+    const at = this.timelineTurn < 0 ? n - 1 : Math.min(this.timelineTurn, n - 1);
+    const newest = at === n - 1;
+    // 子会话行只画在主会话上;来源含续接前跑的子会话,编号由时间线按日志事实定。
+    const children = this.sessionIndex === 0 ? this.deps.childLogs?.() : undefined;
+    // 键里有本日志与各子会话日志的事件数,多一个事实就重算;选行与放大不重算。
+    const lengths = children?.map((list) => list.length).join(",") ?? "";
+    const key = this.cacheKey(on, `timeline:${at}:${lengths}`);
+    if (this.timelineCache?.key !== key)
+      this.timelineCache = {
+        key,
+        timeline:
+          n > 0
+            ? turnTimeline(events, at, {
+                ...(this.deps.priceFor && { priceFor: this.deps.priceFor }),
+                ...(children && { children }),
+              })
+            : undefined,
+      };
+    const t = this.timelineCache.timeline;
+    if (t && this.timelineTarget !== undefined) {
+      // 重试过的请求有几行,停在最后一次尝试;还没结束的请求没有行,停在末行。
+      const target = this.timelineTarget;
+      const found = lastIndexWhere(t.rows, (row) => row.kind !== "child" && row.event === target);
+      this.timelineRow = found < 0 ? t.rows.length - 1 : found;
+      this.timelineTarget = undefined;
+    }
+    this.timelineRow = stepIndex(this.timelineRow, 0, t?.rows.length ?? 0);
+    this.timelineZoom = t ? Math.min(this.timelineZoom, maxZoom(t)) : 0;
+    const window = t && timelineWindow(t, this.timelineRow, this.timelineZoom);
+    const shown =
+      window && this.timelineZoom > 0
+        ? ` · ${fmtMs(Math.round(window.from))} to ${fmtMs(Math.round(window.from + window.span))}`
+        : "";
+    const running = newest && n > 0 && this.deps.running?.() === true;
+    const title = `${c.bold(c.text("Timeline"))}  ${c.muted(n > 0 ? `turn ${at + 1} of ${n}${shown}` : "no turns")}${running ? c.notice(" · running, finished parts only") : ""}`;
+    const head = this.withSession(on, title, [
+      ...(t
+        ? [
+            pad(c.text(timelineSummary(t))),
+            ...packLines(timelineLegend(t), "  ", inner).map((line) => pad(c.subtle(line))),
+          ]
+        : []),
+      pad(rule),
+    ]);
+    const foot = [
+      pad(rule),
+      ...controls(
+        on,
+        `${n > 0 ? `${K.move} choose · ${this.timelineRequest() ? `${K.enter} open request · ` : ""}${pairLabel("app.inspector.previousItem", "app.inspector.nextItem", " ")} turn · ${pairLabel("app.inspector.zoomIn", "app.inspector.zoomOut", " ")} zoom · ` : ""}${K.tab} context${this.sessionHint()} · ${K.esc} back`,
+      ),
+    ];
+    const viewport = Math.max(1, rows - head.length - foot.length);
+    this.lastViewport = viewport;
+    let body: string[];
+    if (!t)
+      body = [
+        c.subtle(
+          n > 0 ? "This turn has no readable start time." : "No turns yet. Send a message first.",
+        ),
+      ];
+    else {
+      const first = windowStart(this.timelineRow, t.rows.length, viewport);
+      const part = t.rows.slice(first, first + viewport);
+      body = timelineLines(t, inner - 2, window, part).map((line, i) =>
+        part.length > 0 && first + i === this.timelineRow
+          ? `${selectedText(G.cursor)} ${line}`
+          : `  ${line}`,
+      );
+    }
+    return [...head, ...fill(on, body.map(pad), viewport), ...foot];
+  }
+
+  private timelineKeys(data: string): void {
+    const step = listStep(data, this.pageSize());
+    const item = itemStep(data);
+    const events = this.events();
+    if (pressed(data, "tui.select.cancel")) this.deps.onClose();
+    else if (pressed(data, "app.view.cycle")) this.showComposition();
+    else if (pressed(data, "tui.select.confirm")) this.openTimelineRow();
+    else if (item !== 0) {
+      const n = turnStarts(events).length;
+      const at = this.timelineTurn < 0 ? n - 1 : this.timelineTurn;
+      const next = Math.max(0, Math.min(n - 1, at + item));
+      this.openTurn(next >= n - 1 ? -1 : next);
+    } else if (pressed(data, "app.inspector.zoomIn")) this.timelineZoom += 1;
+    else if (pressed(data, "app.inspector.zoomOut"))
+      this.timelineZoom = Math.max(0, this.timelineZoom - 1);
+    else if (step !== undefined)
+      this.timelineRow = stepIndex(
+        this.timelineRow,
+        step,
+        this.timelineCache?.timeline?.rows.length ?? 0,
+      );
+  }
+
+  // ---------- 概览 ----------
+
+  private drawPage(on: Canvas): string[] {
+    const { inner, pad, rule } = on;
+    const pages = this.deps.pages ?? [];
+    const page = pages[this.pageSelected];
+    // 页名都放得下才列页签;否则标题写第几页,不另占一行。
+    const tabs = this.tabs(
+      pages.map((p) => p.name),
+      this.pageSelected + 1,
+    );
+    const listed = visibleWidth(tabs) <= inner;
+    const head = [
+      ...this.titled(
+        on,
+        `${c.bold(c.text("Overview"))}  ${c.muted(page?.name ?? "")}${listed ? "" : c.subtle(` · ${this.pageSelected + 1}/${pages.length}`)}`,
+      ),
+      ...(listed ? [pad(tabs)] : []),
+      pad(rule),
+    ];
+    // 正文读的不只是事件(服务器状态、开关、磁盘上的会话):打开与换页时现算,停留时最多每秒重算一次。
+    // 用量页随会话变慢(3000 步约 0.26 秒):间隔至少是上次耗时的 20 倍,跑着的时候不占住界面。
+    const key = `${this.pageSelected}:${inner}`;
+    const last = this.pageCache;
+    const now = performance.now();
+    if (last?.key !== key || now - last.at >= Math.max(1000, last.took * 20)) {
+      const lines = wrapLines((page?.text(inner) ?? "").split("\n"), inner);
+      const at = performance.now();
+      this.pageCache = { key, at, took: at - now, lines };
+    }
+    return this.scrollable(
+      on,
+      head,
+      this.pageCache?.lines ?? [],
+      `${K.move} scroll · ${pairLabel("app.view.previous", "app.view.next")} or ${digitRange(pages.length)} page · ${K.tab} requests · ${K.esc} back`,
+    );
+  }
+
+  private pageKeys(data: string): void {
+    const direction = viewStep(data);
+    const count = this.deps.pages?.length ?? 0;
+    if (pressed(data, "tui.select.cancel")) this.deps.onClose();
+    else if (pressed(data, "app.view.cycle")) {
+      this.open("list");
+    } else if (this.scrollKeys(data)) {
+      // 已处理
+    } else if (direction !== 0) {
+      this.openPage((this.pageSelected + direction + count) % count);
+    } else if (/^[0-9]$/.test(data) && (Number(data) || 10) <= count)
+      this.openPage((Number(data) || 10) - 1);
+  }
+
+  // ---------- 上下文工作台 ----------
+
+  private drawContext(on: Canvas): string[] {
+    const { inner, rows, pad, rule } = on;
+    const events = this.events();
+    const wb = this.workbench();
+    const hasImages = wb.rows.some(
+      (r) =>
+        r.kind === "message" &&
+        (r.row.message.role === "user"
+          ? !!r.row.message.images?.length
+          : r.row.message.role === "tool" &&
+            contentBlocks(r.row.message.content).some((block) => block.type === "image")),
+    );
+    const main = events === this.deps.events();
+    const window = main ? this.deps.contextWindow?.() : undefined;
+    const native = wb.rows.some((row) => {
+      const event = row.kind === "covered" ? events[row.compaction] : undefined;
+      return event?.type === "compaction" && Boolean(event.native);
+    });
+    const size = sizeText(wb, window, native, hasImages);
+    const row = this.selectedRow();
+    const reason = this.busyNote ?? this.contextReadOnlyReason();
+    const action = rowAction(row, reason !== undefined);
+    const hints = controls(
+      on,
+      inner < 48
+        ? `${action} · ${K.esc} back`
+        : `${K.move} choose · ${action} · ${K.page} page · ${K.tab} ${this.deps.pages?.length ? "overview" : "requests"}${this.sessionHint()} · ${K.esc} back`,
+    );
+    // 至少保留一个列表行、一个预览行和分隔线;短窗口先省略可在请求详情阅读的统计。
+    const headLimit = Math.max(1, rows - hints.length - 3);
+    const sessionLine = this.sessionLine(inner);
+    const name = c.bold(c.text(main ? "Context · Next request" : "Context · Sub-session"));
+    const total = c.muted(native ? size : `${size} (estimate)`);
+    const title = packLines([name, total], "  ", inner);
+    const head = [
+      ...title.map((line) =>
+        pad((title.length === 1 && spread(line, this.place(), inner)) || line),
+      ),
+      ...(rows >= SHORT
+        ? [
+            pad(c.muted(lastUsageLine(this.records().at(-1)))),
+            pad(c.subtle(scopeText(main, inner))),
+          ]
+        : []),
+      ...(reason
+        ? [
+            pad(
+              c.notice(
+                this.busy() && !this.busyNote
+                  ? `Context is read-only while running · ${K.esc} returns to transcript`
+                  : reason,
+              ),
+            ),
+          ]
+        : []),
+      ...(hasImages ? [pad(c.notice("Image tokens unknown before next request · text only"))] : []),
+      ...packLines(changeNotes(wb.comparison), " · ", inner).map((line) => pad(c.notice(line))),
+      ...(sessionLine ? [pad(sessionLine)] : []),
+    ].slice(0, headLimit);
+    if (head.length < headLimit) head.push(pad(c.subtle(workbenchHeader(inner))));
+    if (head.length < headLimit) head.push(pad(rule));
+    const maxTok = wb.rows.reduce(
+      (m, r) =>
+        r.kind === "message" || r.kind === "system" || r.kind === "tools" ? Math.max(m, r.tok) : m,
+      1,
+    );
+    const previewHeight = Math.min(
+      PREVIEW_LINES,
+      Math.max(1, rows - head.length - hints.length - 1 - Math.min(3, wb.rows.length)),
+    );
+    const preview = row
+      ? previewLines(events, wb, row, {
+          width: inner,
+          lines: previewHeight - 1,
+          records: this.records(),
+        })
+      : [];
+    const foot = [
+      pad(rule),
+      ...fill(on, preview.slice(0, previewHeight).map(pad), previewHeight),
+      ...hints,
+    ];
+    const viewport = rows - head.length - foot.length;
+    this.lastViewport = viewport;
+    let body: string[];
+    if (wb.rows.length === 0) body = [pad(c.subtle("no messages yet"))];
+    else {
+      const start = windowStart(this.messageSelected, wb.rows.length, viewport);
+      body = wb.rows.slice(start, start + viewport).map((r, i) =>
+        pad(
+          workbenchLine(events, r, {
+            selected: start + i === this.messageSelected,
+            width: inner,
+            maxTok,
+          }),
+        ),
+      );
+    }
+    return [...head, ...fill(on, body, viewport), ...foot];
+  }
+
+  private contextKeys(data: string): void {
+    const page = this.pageSize();
+    const edit = pressed(data, "app.inspector.edit");
+    const row = this.selectedRow();
+    if (pressed(data, "tui.select.cancel")) this.deps.onClose();
+    else if (pressed(data, "app.view.cycle")) {
+      if (this.deps.pages?.length) this.openPage(0);
+      else this.open("list");
+    } else if (pressed(data, "tui.select.up")) this.moveRow(-1);
+    else if (pressed(data, "tui.select.down")) this.moveRow(1);
+    else if (pressed(data, "tui.select.pageUp")) this.moveRow(-page);
+    else if (pressed(data, "tui.select.pageDown")) this.moveRow(page);
+    else if (pressed(data, "app.list.first")) {
+      this.messageSelected = 0;
+      this.moveRow(0);
+    } else if (pressed(data, "app.list.last")) {
+      this.messageSelected = this.workbench().rows.length - 1;
+      this.moveRow(0);
+    } else if (edit && row?.kind === "message") {
+      const { view } = this.contextMenu(row.row);
+      const reason = this.contextReadOnlyReason() ?? view.restrictions.edit;
+      if (reason) this.busyNote = reason;
+      else if (view.actions.includes("edit")) this.deps.onAction?.("edit", row.row);
+    } else if (pressed(data, "tui.select.confirm") && row) this.enterRow(row);
+  }
+
+  /** 工作台里按 Enter:按行的种类分派。 */
+  private enterRow(row: WorkbenchRow): void {
+    switch (row.kind) {
+      case "records":
+        this.mode = "records";
+        this.eventSelected = row.from;
+        this.eventSection = 1;
+        this.scroll = 0;
+        return;
+      case "message":
+        if (row.row.stages.some((s) => s.startsWith("summary"))) {
+          const comps = this.compactions();
+          const k = comps.findIndex((cmp) => cmp.index === row.row.event);
+          if (k >= 0) {
+            this.compactionSelected = k;
+            this.compactionSection = 1;
+            this.open("compaction");
+            return;
+          }
+        }
+        this.mode = "actions";
+        this.actionSelected = "view";
+        this.scroll = 0;
+        return;
+      case "system":
+        if (this.contextReadOnlyReason()) {
+          this.open("message");
+          return;
+        }
+        this.mode = "sections";
+        this.contentBlocks = false;
+        this.systemTarget = row.row.event;
+        this.sectionSelected = 0;
+        this.busyNote = undefined;
+        return;
+      case "tools":
+        if (this.contextReadOnlyReason()) this.busyNote = this.contextReadOnlyReason();
+        else this.deps.onTools?.();
+        return;
+      case "covered":
+        this.open("covered");
+        return;
+      case "dropped":
+      case "prefix":
+        return;
+    }
+  }
+
+  // ---------- 一条消息的动作 ----------
+
+  private drawActions(on: Canvas): string[] {
+    const { inner, rows, pad, rule } = on;
+    const row = this.selectedRow();
+    const r = row?.kind === "message" || row?.kind === "system" ? row.row : undefined;
+    if (!r) {
+      this.mode = "composition";
+      return this.pages.composition.draw(on);
+    }
+    const { view, items } = this.contextMenu(r);
+    const sel = Math.max(
+      0,
+      items.findIndex((item) => item.action === this.actionSelected),
+    );
+    this.actionSelected = items[sel]?.action ?? "view";
+    const m = r.message;
+    const edited = view.fields.some((field) => field.edited);
+    const title = `${c.bold(c.text(truncateToWidth(contextTitle(r), Math.max(12, inner - 30))))}  ${c.muted(`≈${messageTokens(m)} tok${edited ? ` · ${c.notice("edited")}` : ""}${r.stages.includes("unknown-result") ? " · result unknown" : ""}`)}`;
+    const head = [...(rows < SHORT ? [pad(title)] : this.titled(on, title)), pad(rule)];
+    const chosen = items[sel] as ActionItem;
+    const foot = [
+      pad(rule),
+      ...controls(
+        on,
+        rows < 12
+          ? `${K.move} choose · ${K.enter} · ${K.esc}`
+          : `${K.move} or 1–9 choose · ${K.enter} run · ${K.page} details · ${K.esc} back`,
+      ),
+    ];
+    const available = Math.max(3, rows - head.length - foot.length);
+    const listHeight = Math.min(items.length, Math.max(1, Math.floor(available / 2)));
+    const start = windowStart(sel, items.length, listHeight);
+    const list = items.slice(start, start + listHeight).map((item, i) => {
+      const index = start + i;
+      return pad(
+        index === sel
+          ? selectedText(`${G.cursor} ${index + 1}  ${item.label}`)
+          : `  ${c.muted(`${index + 1}  ${item.label}`)}`,
+      );
+    });
+    const reason = this.contextReadOnlyReason();
+    const details = [
+      ...(reason ? [c.notice(reason)] : []),
+      ...consequenceOf(chosen.action, r, view, this.deps.currentProvider?.())
+        .split("\n")
+        .map((line, i) => (i === 0 ? c.text(line) : c.muted(line))),
+      c.subtle(chosen.hint),
+    ].flatMap((line) => wrapTextWithAnsi(line, inner - 2).map((part) => `  ${part}`));
+    // 说明与选项隔一行;屏幕矮到放不全说明时不隔。
+    const gap = available - listHeight - 2 >= details.length ? 1 : 0;
+    const viewport = Math.max(1, available - listHeight - 1 - gap);
+    this.lastViewport = viewport;
+    this.scroll = Math.min(this.scroll, Math.max(0, details.length - viewport));
+    return [
+      ...head,
+      ...list,
+      ...(gap ? [""] : []),
+      pad(
+        heading("Details") +
+          (details.length > viewport
+            ? c.subtle(
+                ` ${this.scroll + 1}-${Math.min(details.length, this.scroll + viewport)}/${details.length}`,
+              )
+            : ""),
+      ),
+      ...fill(on, details.slice(this.scroll, this.scroll + viewport).map(pad), viewport),
+      ...foot,
+    ];
+  }
+
+  private actionsKeys(data: string): void {
+    const page = this.pageSize();
+    const row = this.selectedRow();
+    const r = row?.kind === "message" || row?.kind === "system" ? row.row : undefined;
+    const items = r ? this.contextMenu(r).items : [];
+    const previous = this.actionSelected;
+    const selected = Math.max(
+      0,
+      items.findIndex((item) => item.action === previous),
+    );
+    if (pressed(data, "tui.select.cancel")) this.mode = "composition";
+    else if (pressed(data, "tui.select.up"))
+      this.actionSelected = items[stepIndex(selected, -1, items.length)]?.action ?? "view";
+    else if (pressed(data, "tui.select.down"))
+      this.actionSelected = items[stepIndex(selected, 1, items.length)]?.action ?? "view";
+    else if (/^[1-9]$/.test(data) && Number(data) <= items.length)
+      this.actionSelected = items[Number(data) - 1]?.action ?? "view";
+    else if (pressed(data, "tui.select.pageUp")) this.scroll = Math.max(0, this.scroll - page);
+    else if (pressed(data, "tui.select.pageDown")) this.scroll += page;
+    else if (pressed(data, "tui.select.confirm") && r) {
+      const item = items.find((item) => item.action === this.actionSelected);
+      if (item?.action === "view") {
+        this.open("message");
+      } else if (item) {
+        this.mode = "composition";
+        this.deps.onAction?.(item.action, r);
+      }
+    }
+    if (previous !== this.actionSelected) this.scroll = 0;
+  }
+
+  // ---------- 一条消息的全文 ----------
+
+  private drawMessage(on: Canvas): string[] {
+    const { inner, pad, rule } = on;
+    const events = this.events();
+    const row = this.selectedRow();
+    const r = row?.kind === "message" || row?.kind === "system" ? row.row : undefined;
+    if (!r) {
+      this.mode = "composition";
+      return this.pages.composition.draw(on);
+    }
+    const crows = this.composition().rows;
+    const title = `${c.bold(c.text(truncateToWidth(contextTitle(r), Math.max(12, inner - 24))))}  ${c.subtle(`message ${r.i} of ${crows.length}`)}`;
+    const head = [...this.titled(on, title), pad(rule)];
+    const content = this.cached(this.cacheKey(on, `message:${r.event}:${r.i}`), () =>
+      wrapLines(compositionLines(events, r, inner), inner),
+    );
+    return this.scrollable(
+      on,
+      head,
+      content,
+      `${K.move} scroll · ${K.page} page · ${pairLabel("app.inspector.previousItem", "app.inspector.nextItem", " ")} message · ${K.esc} back`,
+    );
+  }
+
+  private messageKeys(data: string): void {
+    const item = itemStep(data);
+    if (pressed(data, "tui.select.cancel")) {
+      this.open("composition");
+    } else if (this.scrollKeys(data)) {
+      // 已处理
+    } else if (item !== 0) {
+      this.moveRow(item);
+      const row = this.selectedRow();
+      if (row?.kind !== "message" && row?.kind !== "system") this.mode = "composition";
+      this.scroll = 0;
+    }
+  }
+
+  // ---------- 系统提示词的各段、工具结果的各块 ----------
+
+  private drawSections(on: Canvas): string[] {
+    const { inner, rows, pad, rule } = on;
+    const events = this.events();
+    const view = this.sections();
+    const list = view.fields;
+    const title = this.contentBlocks
+      ? `${c.bold(c.text("Content blocks"))}  ${c.muted(`event #${this.systemTarget} · ${plural(list.length, "block")}`)}`
+      : `${c.bold(c.text("System prompt"))}  ${c.muted(`${plural(list.length, "section")} · ≈${estimateTokens(systemText(systemAt(events)))} text tok`)}`;
+    const head = [...this.titled(on, title), pad(rule)];
+    const foot = [
+      pad(rule),
+      ...controls(
+        on,
+        this.contentBlocks
+          ? `${K.move} choose · ${K.enter} edit text block · images read-only · ${K.esc} back`
+          : `${K.move} or 1–9 choose · ${K.enter} turn on or off · ${keyLabel("app.inspector.edit")} edit text · ${keyLabel("app.inspector.addSection")} ${list.some((section) => section.section === "custom") ? "edit" : "add"} custom · ${K.page} page · ${K.esc} back`,
+      ),
+    ];
+    const reason = this.busyNote ?? this.contextReadOnlyReason();
+    const details = wrapTextWithAnsi(
+      reason
+        ? c.notice(reason)
+        : c.subtle(
+            this.contentBlocks
+              ? "Changes only the selected text block. Images and other blocks stay in place."
+              : "Changes this session's next input · /edit N system <section-id> edits a section",
+          ),
+      inner,
+    ).map(pad);
+    const available = Math.max(1, rows - head.length - foot.length);
+    const detailHeight = Math.min(details.length, Math.max(0, available - 1));
+    const viewport = available - detailHeight;
+    this.lastViewport = viewport;
+    const offset = windowStart(this.sectionSelected, list.length, viewport);
+    const body: string[] = [];
+    list.slice(offset, offset + viewport).forEach((section, k) => {
+      const i = offset + k;
+      const first =
+        section.preview ??
+        section.current
+          .split("\n")
+          .find((line) => line.trim())
+          ?.trim() ??
+        section.source ??
+        "";
+      let line: string;
+      if (this.contentBlocks) {
+        line = `${i + 1}  ${section.name} · ${section.readOnlyReason ? "read-only" : "editable"} · ${truncateToWidth(first, Math.max(1, inner - 29))}`;
+      } else {
+        const tok = estimateTokens(section.current);
+        const state = section.enabled ? "on " : "off";
+        const label = `${section.name ?? section.section} [${section.section}]`;
+        line = `${i + 1}  ${label.padEnd(28)} ${state}  ${`≈${tok}`.padStart(6)}   ${truncateToWidth(first, Math.max(10, inner - 50))}`;
+      }
+      body.push(
+        pad(
+          i === this.sectionSelected
+            ? selectedText(`${G.cursor} ${line}`)
+            : `  ${(this.contentBlocks ? !section.readOnlyReason : section.enabled) ? c.muted(line) : c.subtle(line)}`,
+        ),
+      );
+    });
+    if (!list.length) body.push(pad(c.subtle("No system sections in this session.")));
+    return [...head, ...fill(on, body, viewport), ...details.slice(0, detailHeight), ...foot];
+  }
+
+  private sectionsKeys(data: string): void {
+    const step = listStep(data, this.pageSize());
+    const edit = pressed(data, "app.inspector.edit");
+    const view = this.sections();
+    const n = view.fields.length;
+    if (pressed(data, "tui.select.cancel")) this.mode = "composition";
+    else if (step !== undefined) this.sectionSelected = stepIndex(this.sectionSelected, step, n);
+    else if (/^[1-9]$/.test(data) && Number(data) <= n) this.sectionSelected = Number(data) - 1;
+    else if (pressed(data, "app.inspector.addSection") && !this.contentBlocks) {
+      if (view.restrictions.edit) this.busyNote = view.restrictions.edit;
+      else this.deps.onSection?.(this.systemTarget, "custom", "add");
+    } else if (pressed(data, "tui.select.confirm") || edit) {
+      const section = view.fields[this.sectionSelected];
+      const reason = this.contentBlocks
+        ? (section?.readOnlyReason ?? view.restrictions.edit)
+        : view.restrictions[edit ? "edit" : "toggle-section"];
+      if (reason) this.busyNote = reason;
+      else if (this.contentBlocks && section?.block !== undefined)
+        this.deps.onBlock?.(this.systemTarget, section.block);
+      else if (section?.section)
+        this.deps.onSection?.(this.systemTarget, section.section, edit ? "edit" : "toggle");
+    }
+  }
+
+  // ---------- 被摘要替换的原消息 ----------
+
+  private drawCovered(on: Canvas): string[] {
+    const { inner, pad, rule } = on;
+    const events = this.events();
+    const row = this.selectedRow();
+    if (row?.kind !== "covered") {
+      this.mode = "composition";
+      return this.pages.composition.draw(on);
+    }
+    const title = `${c.bold(c.text("Earlier context"))}  ${c.muted(`${plural(row.count, "message")} · ≈${fmtTok(row.tok)} tok`)}  ${c.subtle("originals kept after compaction")}`;
+    const head = [...this.titled(on, title), pad(rule)];
+    const content = this.cached(this.cacheKey(on, `covered:${row.from}:${row.upTo}`), () =>
+      wrapLines(coveredLines(events, row), inner),
+    );
+    return this.scrollable(on, head, content, `${K.move} scroll · ${K.page} page · ${K.esc} back`);
+  }
+
+  private coveredKeys(data: string): void {
+    if (pressed(data, "tui.select.cancel")) {
+      this.open("composition");
+    } else this.scrollKeys(data);
+  }
+
+  // ---------- 各页共用的按键 ----------
+
+  /** 翻一页走几行:上一屏的行数少一行。 */
+  private pageSize(): number {
+    return Math.max(1, this.lastViewport - 1);
+  }
+
+  private scrollKeys(data: string): boolean {
+    const page = this.pageSize();
+    if (pressed(data, "tui.select.up")) this.scroll = Math.max(0, this.scroll - 1);
+    else if (pressed(data, "tui.select.down")) this.scroll += 1;
+    else if (pressed(data, "tui.select.pageUp")) this.scroll = Math.max(0, this.scroll - page);
+    else if (pressed(data, "tui.select.pageDown")) this.scroll += page;
+    else if (pressed(data, "app.list.first")) this.scroll = 0;
+    else if (pressed(data, "app.list.last")) this.scroll = Number.MAX_SAFE_INTEGER;
+    else return false;
+    return true;
+  }
+
+  // ---------- 各页共用的画法 ----------
+
+  private cacheKey({ inner }: Canvas, key: string): string {
+    return `${this.sessionIndex}:${this.events().length}:${inner}:${key}`;
+  }
+
   private cached(key: string, build: () => string[]): string[] {
     const hit = this.lineCache.get(key);
     if (hit) return hit;
@@ -1220,6 +2056,31 @@ export class RequestInspector implements Component {
     const lines = build();
     this.lineCache.set(key, lines);
     return lines;
+  }
+
+  /** 标题下那一行:怎样回到草稿。 */
+  private place(): string {
+    return c.subtle(
+      this.deps.place?.() ?? `Inspector · ${keyLabel("app.inspector")} returns to draft`,
+    );
+  }
+
+  /** 怎样回去写在标题行的右边;放不下时自占一行。 */
+  private titled({ inner, pad }: Canvas, title: string): string[] {
+    const place = this.place();
+    const line = spread(title, place, inner);
+    return (line === undefined ? [title, place] : [line]).map(pad);
+  }
+
+  private withSession(on: Canvas, title: string, rest: string[]): string[] {
+    const sessionLine = this.sessionLine(on.inner);
+    return [...this.titled(on, title), ...(sessionLine ? [on.pad(sessionLine)] : []), ...rest];
+  }
+
+  private sessionHint(): string {
+    return this.sessions().length > 1
+      ? ` · ${pairLabel("app.view.previous", "app.view.next")} session`
+      : "";
   }
 
   /** 会话选择器:多于一个会话时显示在列表类视图的头部。 */
@@ -1258,875 +2119,40 @@ export class RequestInspector implements Component {
       : `${selectedText(`[${current} ${names[current - 1]}]`)} ${c.subtle(`· ${current}/${names.length} · ${keys}`)}`;
   }
 
-  render(width: number): string[] {
-    this.leavePage(this.mode === "page" ? this.deps.pages?.[this.pageSelected] : undefined);
-    const provider = this.deps.currentProvider?.();
-    const locator = this.deps.currentModelLocator?.();
-    if (provider !== this.cacheProvider || locator !== this.cacheModelLocator) {
-      this.lineCache.clear();
-      this.wbCache = undefined;
-      this.cacheProvider = provider;
-      this.cacheModelLocator = locator;
-    }
-    const w = Math.max(20, width);
-    const inner = w - 2;
-    const rows = Math.max(8, this.deps.rows());
-    const events = this.events();
-    const rule = c.subtle("─".repeat(inner));
-    const pad = (s: string) => ` ${truncateToWidth(s, inner, undefined, true)} `;
-    const fill = (body: string[], viewport: number) => {
-      while (body.length < viewport) body.push(pad(""));
-      return body;
-    };
-    const windowStart = (sel: number, total: number, viewport: number) =>
-      Math.max(0, Math.min(sel - Math.floor(viewport / 2), total - viewport));
-    const sessionLine = this.sessionLine(inner);
-    const place = c.subtle(
-      this.deps.place?.() ?? `Inspector · ${keyLabel("app.inspector")} returns to draft`,
-    );
-    // 怎样回去写在标题行的右边;放不下时自占一行。
-    const titled = (title: string): string[] => {
-      const line = spread(title, place, inner);
-      return (line === undefined ? [title, place] : [line]).map(pad);
-    };
-    const withSession = (title: string, rest: string[]) => [
-      ...titled(title),
-      ...(sessionLine ? [pad(sessionLine)] : []),
-      ...rest,
-    ];
-    const sessionHint =
-      this.sessions().length > 1
-        ? ` · ${pairLabel("app.view.previous", "app.view.next")} session`
-        : "";
-    const cacheKey = (k: string) => `${this.sessionIndex}:${events.length}:${inner}:${k}`;
-    const controls = (hint: string) => hintLines(hint, inner).map((line) => pad(c.subtle(line)));
-
-    if (this.mode === "list") {
-      const recs = this.records();
-      const table = requestTable(recs, { width: inner, prefix: (rec) => this.prefixState(rec) });
-      const count = `${c.bold(c.text("Requests"))}  ${c.muted(plural(recs.length, "request"))}`;
-      const legend = `${count}  ${c.subtle("█ cached ░ read again")}`;
-      const head = withSession(spread(legend, place, inner) ? legend : count, [
-        pad(c.subtle(table.header)),
-        pad(rule),
-      ]);
-      const foot = [
-        pad(rule),
-        ...controls(
-          `${K.move} choose · ${K.enter} open · ${keyLabel("app.inspector.timeline")} timeline · ${K.page} page · ${K.tab} events${sessionHint} · ${K.esc} back`,
-        ),
-      ];
-      const viewport = rows - head.length - foot.length;
-      this.lastViewport = viewport;
-      let body: string[];
-      if (recs.length === 0) body = [pad(c.subtle("No requests yet. Send a message first."))];
-      else {
-        const start = windowStart(this.selected, recs.length, viewport);
-        body = recs
-          .slice(start, start + viewport)
-          .map((rec, i) => pad(table.row(rec, start + i === this.selected)));
-      }
-      return [...head, ...fill(body, viewport), ...foot];
-    }
-
-    if (this.mode === "events") {
-      const idx = filteredIndices(events, this.eventFilter);
-      // 窄屏两行一条:一句话占满第二行,不被短列挤成几个字。
-      const narrow = w < 90;
-      const count = c.muted(plural(events.length, "event"));
-      // 事件页的 ←/→ 切会话,筛选只认数字键。
-      const tabs = this.tabs(EVENT_FILTERS, this.eventFilter, inner, "1–5 filter");
-      const head = withSession(`${c.bold(c.text("Events"))}  ${count}`, [
-        pad(tabs),
-        pad(c.subtle(eventHeader(inner, narrow))),
-        pad(rule),
-      ]);
-      const foot = [
-        pad(rule),
-        ...controls(
-          `${K.move} choose · ${K.enter} open · 1–5 filter · ${pairLabel("app.inspector.previousRequest", "app.inspector.nextRequest", "")} request · ${K.page} page · ${K.tab} compactions${sessionHint} · ${K.esc} back`,
-        ),
-      ];
-      const viewport = rows - head.length - foot.length;
-      // 窄屏一条占两行;分页按实际放得下的条目数。
-      const pageItems = narrow ? Math.max(1, Math.floor(viewport / 2)) : viewport;
-      this.lastViewport = pageItems;
-      // 请求前空一行:条目里 undefined 就是空行。
-      const entries: (number | undefined)[] = [];
-      for (const i of idx) {
-        if (events[i]?.type === "request" && entries.length > 0) entries.push(undefined);
-        entries.push(i);
-      }
-      let body: string[];
-      if (entries.length === 0) body = [pad(c.subtle("no events match this filter"))];
-      else {
-        const records = this.records();
-        const facts = projectionFacts(events);
-        const selPos = Math.max(0, entries.indexOf(this.eventSelected));
-        const start = windowStart(selPos, entries.length, pageItems);
-        body = entries
-          .slice(start, start + pageItems)
-          .flatMap((i) =>
-            i === undefined
-              ? [pad("")]
-              : eventLine(events, i, {
-                  selected: i === this.eventSelected,
-                  width: inner,
-                  narrow,
-                  records,
-                  facts,
-                }).map(pad),
-          )
-          .slice(0, viewport);
-      }
-      return [...head, ...fill(body, viewport), ...foot];
-    }
-
-    if (this.mode === "records") {
-      const group = this.recordGroup();
-      if (group?.kind !== "records") {
-        this.mode = "composition";
-        return this.render(width);
-      }
-      this.eventSelected = Math.max(group.from, Math.min(group.upTo - 1, this.eventSelected));
-      const head = [
-        pad(c.bold(c.text(`Log records #${group.from}–#${group.upTo - 1}`))),
-        pad(c.subtle("Not extra model messages")),
-        pad(rule),
-      ];
-      const foot = [
-        pad(rule),
-        ...controls(`${K.move} choose · ${K.enter} open · ${K.page} page · ${K.esc} back`),
-      ];
-      const viewport = rows - head.length - foot.length;
-      this.lastViewport = viewport;
-      const offset = windowStart(
-        this.eventSelected - group.from,
-        group.upTo - group.from,
-        viewport,
-      );
-      const body: string[] = [];
-      for (
-        let i = group.from + offset;
-        i < Math.min(group.upTo, group.from + offset + viewport);
-        i++
-      ) {
-        const e = events[i];
-        if (!e) continue;
-        const kind = e.type === "ext/event" ? e.kind : e.type;
-        const summary = eventSummary(events, i, this.records()).text;
-        const duplicate = e.type === "ext/event" && summary === `${e.source} · ${e.kind}`;
-        const text = `#${i}  ${kind}${duplicate ? "" : ` · ${summary}`}`;
-        body.push(
-          pad(
-            i === this.eventSelected ? selectedText(`${G.cursor} ${text}`) : `  ${c.muted(text)}`,
-          ),
-        );
-      }
-      return [...head, ...fill(body, viewport), ...foot];
-    }
-
-    if (this.mode === "event" || this.mode === "record") {
-      const e = events[this.eventSelected];
-      const idx = filteredIndices(events, this.eventFilter);
-      const pos = idx.indexOf(this.eventSelected);
-      const group = this.mode === "record" ? this.recordGroup() : undefined;
-      if (this.mode === "record" && !group) {
-        this.mode = "composition";
-        return this.render(width);
-      }
-      const position =
-        group?.kind === "records"
-          ? `${this.eventSelected - group.from + 1}/${group.upTo - group.from}`
-          : `${pos + 1}/${idx.length}`;
-      const kind = e?.type === "ext/event" ? `${e.source}/${e.kind}` : (e?.type ?? "");
-      const title = `${c.bold(c.text(`Event #${this.eventSelected}`))}  ${c.text(kind)}  ${group || !e ? "" : `${c.subtle(clock(e.at))}  `}${c.subtle(`(${position})`)}`;
-      const head = [
-        ...(group
-          ? [pad(title), pad(c.subtle("Log record · not in current input"))]
-          : titled(title)),
-        pad(this.tabs(EVENT_SECTIONS, this.eventSection, inner)),
-        pad(rule),
-      ];
-      const content = this.cached(
-        cacheKey(`event:${this.eventSelected}:${this.eventSection}`),
-        () => {
-          const lines =
-            this.eventSection === 1
-              ? eventViewLines(
-                  events,
-                  this.eventSelected,
-                  this.sessions()[this.sessionIndex]?.recordingDirectory,
-                  this.records(),
-                  inner,
-                )
-              : this.eventSection === 2
-                ? eventLines(events, this.eventSelected)
-                : projectionLines(events, this.eventSelected, this.deps.currentProvider?.(), inner);
-          return wrapLines(lines, inner);
-        },
-      );
-      return this.scrollable(
-        head,
-        content,
-        `${K.move} scroll · ${K.page} page · 1–3 section · ${pairLabel("app.inspector.previousItem", "app.inspector.nextItem", " ")} event · ${K.esc} back`,
-        rows,
-        pad,
-        rule,
-      );
-    }
-
-    if (this.mode === "compactions") {
-      const comps = this.compactions();
-      const title = `${c.bold(c.text("Compactions"))}  ${c.muted(plural(comps.length, "compaction"))}`;
-      const head = withSession(title, [
-        pad(
-          c.subtle("  #    time      replaced → stored summary · ratio, cleared results, strategy"),
-        ),
-        pad(rule),
-      ]);
-      const foot = [
-        pad(rule),
-        ...controls(
-          `${comps.length ? `${K.move} choose · ${K.enter} open · ${K.page} page · ` : ""}${K.tab} timeline${sessionHint} · ${K.esc} back`,
-        ),
-      ];
-      const viewport = rows - head.length - foot.length;
-      this.lastViewport = viewport;
-      let body: string[];
-      if (comps.length === 0)
-        body = wrapTextWithAnsi(
-          c.subtle(
-            "No compactions yet. Come back after the context nears the threshold, or /compact.",
-          ),
-          inner,
-        ).map(pad);
-      else {
-        const start = windowStart(this.compactionSelected, comps.length, viewport);
-        body = comps
-          .slice(start, start + viewport)
-          .map((r, i) => pad(compactionRow(events, r, start + i === this.compactionSelected)));
-      }
-      return [...head, ...fill(body, viewport), ...foot];
-    }
-
-    if (this.mode === "timeline") {
-      const starts = turnStarts(events);
-      const n = starts.length;
-      const at = this.timelineTurn < 0 ? n - 1 : Math.min(this.timelineTurn, n - 1);
-      const newest = at === n - 1;
-      // 子会话行只画在主会话上;来源含续接前跑的子会话,编号由时间线按日志事实定。
-      const children = this.sessionIndex === 0 ? this.deps.childLogs?.() : undefined;
-      // 键里有本日志与各子会话日志的事件数,多一个事实就重算;选行与放大不重算。
-      const lengths = children?.map((list) => list.length).join(",") ?? "";
-      const key = cacheKey(`timeline:${at}:${lengths}`);
-      if (this.timelineCache?.key !== key)
-        this.timelineCache = {
-          key,
-          timeline:
-            n > 0
-              ? turnTimeline(events, at, {
-                  ...(this.deps.priceFor && { priceFor: this.deps.priceFor }),
-                  ...(children && { children }),
-                })
-              : undefined,
-        };
-      const t = this.timelineCache.timeline;
-      if (t && this.timelineTarget !== undefined) {
-        // 重试过的请求有几行,停在最后一次尝试;还没结束的请求没有行,停在末行。
-        const target = this.timelineTarget;
-        const found = lastIndexWhere(t.rows, (row) => row.kind !== "child" && row.event === target);
-        this.timelineRow = found < 0 ? t.rows.length - 1 : found;
-        this.timelineTarget = undefined;
-      }
-      this.timelineRow = stepIndex(this.timelineRow, 0, t?.rows.length ?? 0);
-      this.timelineZoom = t ? Math.min(this.timelineZoom, maxZoom(t)) : 0;
-      const window = t && timelineWindow(t, this.timelineRow, this.timelineZoom);
-      const shown =
-        window && this.timelineZoom > 0
-          ? ` · ${fmtMs(Math.round(window.from))} to ${fmtMs(Math.round(window.from + window.span))}`
-          : "";
-      const running = newest && n > 0 && this.deps.running?.() === true;
-      const title = `${c.bold(c.text("Timeline"))}  ${c.muted(n > 0 ? `turn ${at + 1} of ${n}${shown}` : "no turns")}${running ? c.notice(" · running, finished parts only") : ""}`;
-      const head = withSession(title, [
-        ...(t
-          ? [
-              pad(c.text(timelineSummary(t))),
-              ...packLines(timelineLegend(t), "  ", inner).map((line) => pad(c.subtle(line))),
-            ]
-          : []),
-        pad(rule),
-      ]);
-      const foot = [
-        pad(rule),
-        ...controls(
-          `${n > 0 ? `${K.move} choose · ${this.timelineRequest() ? `${K.enter} open request · ` : ""}${pairLabel("app.inspector.previousItem", "app.inspector.nextItem", " ")} turn · ${pairLabel("app.inspector.zoomIn", "app.inspector.zoomOut", " ")} zoom · ` : ""}${K.tab} context${sessionHint} · ${K.esc} back`,
-        ),
-      ];
-      const viewport = Math.max(1, rows - head.length - foot.length);
-      this.lastViewport = viewport;
-      let body: string[];
-      if (!t)
-        body = [
-          c.subtle(
-            n > 0 ? "This turn has no readable start time." : "No turns yet. Send a message first.",
-          ),
-        ];
-      else {
-        const first = windowStart(this.timelineRow, t.rows.length, viewport);
-        const part = t.rows.slice(first, first + viewport);
-        body = timelineLines(t, inner - 2, window, part).map((line, i) =>
-          part.length > 0 && first + i === this.timelineRow
-            ? `${selectedText(G.cursor)} ${line}`
-            : `  ${line}`,
-        );
-      }
-      return [...head, ...fill(body.map(pad), viewport), ...foot];
-    }
-
-    if (this.mode === "page") {
-      const pages = this.deps.pages ?? [];
-      const page = pages[this.pageSelected];
-      // 页名都放得下才列页签;否则标题写第几页,不另占一行。
-      const tabs = this.tabs(
-        pages.map((p) => p.name),
-        this.pageSelected + 1,
-      );
-      const listed = visibleWidth(tabs) <= inner;
-      const head = [
-        ...titled(
-          `${c.bold(c.text("Overview"))}  ${c.muted(page?.name ?? "")}${listed ? "" : c.subtle(` · ${this.pageSelected + 1}/${pages.length}`)}`,
-        ),
-        ...(listed ? [pad(tabs)] : []),
-        pad(rule),
-      ];
-      // 正文读的不只是事件(服务器状态、开关、磁盘上的会话):打开与换页时现算,停留时最多每秒重算一次。
-      // 用量页随会话变慢(3000 步约 0.26 秒):间隔至少是上次耗时的 20 倍,跑着的时候不占住界面。
-      const key = `${this.pageSelected}:${inner}`;
-      const last = this.pageCache;
-      const now = performance.now();
-      if (last?.key !== key || now - last.at >= Math.max(1000, last.took * 20)) {
-        const lines = wrapLines((page?.text(inner) ?? "").split("\n"), inner);
-        const at = performance.now();
-        this.pageCache = { key, at, took: at - now, lines };
-      }
-      return this.scrollable(
-        head,
-        this.pageCache?.lines ?? [],
-        `${K.move} scroll · ${pairLabel("app.view.previous", "app.view.next")} or ${digitRange(pages.length)} page · ${K.tab} requests · ${K.esc} back`,
-        rows,
-        pad,
-        rule,
-      );
-    }
-
-    if (this.mode === "composition") {
-      const wb = this.workbench();
-      const hasImages = wb.rows.some(
-        (r) =>
-          r.kind === "message" &&
-          (r.row.message.role === "user"
-            ? !!r.row.message.images?.length
-            : r.row.message.role === "tool" &&
-              contentBlocks(r.row.message.content).some((block) => block.type === "image")),
-      );
-      const main = events === this.deps.events();
-      const window = main ? this.deps.contextWindow?.() : undefined;
-      const native = wb.rows.some((row) => {
-        const event = row.kind === "covered" ? events[row.compaction] : undefined;
-        return event?.type === "compaction" && Boolean(event.native);
-      });
-      const size = native
-        ? wb.size.basis === "unknown"
-          ? "Native context size unknown"
-          : `Context ~${fmtTok(wb.size.tokens)}${window ? ` of ${fmtTok(window)}` : ""} · usage-calibrated`
-        : `≈${fmtTok(wb.total)}${hasImages ? " text tok" : " tok"}${window ? ` of ${fmtTok(window)} · ${pctOf(wb.total, window)}${hasImages ? " text only" : ""}` : ""}`;
-      const row = this.selectedRow();
-      const reason = this.busyNote ?? this.contextReadOnlyReason();
-      let action =
-        row?.kind === "message" && !reason
-          ? `${keyLabel("app.inspector.edit")} edit · ${K.enter} open actions`
-          : `${K.enter} open actions`;
-      switch (row?.kind) {
-        case "system":
-          action = `${K.enter} open${reason ? "" : " sections"}`;
-          break;
-        case "tools":
-          action = reason ? "Read-only" : `${K.enter} open tools`;
-          break;
-        case "covered":
-          action = `${K.enter} open originals`;
-          break;
-        case "dropped":
-          action = "Original in Events";
-          break;
-        case "records":
-          action = `${K.enter} open log`;
-          break;
-      }
-      const hints = controls(
-        inner < 48
-          ? `${action} · ${K.esc} back`
-          : `${K.move} choose · ${action} · ${K.page} page · ${K.tab} ${this.deps.pages?.length ? "overview" : "requests"}${sessionHint} · ${K.esc} back`,
-      );
-      const comparison = wb.comparison;
-      const difference = comparison?.text.first;
-      // 默认工作台只报变化;完整 same/unknown 与 HTTP 证据在请求详情,不挤占消息列表。
-      const changes = comparison
-        ? [
-            ...(comparison.document.status === "changed"
-              ? [`Document: ${comparison.document.sections.join(", ") || "structure"} changed`]
-              : []),
-            ...(difference
-              ? [
-                  `Text: ${difference.sameChars}/${difference.oldChars} chars unchanged${difference.section ? ` · ${difference.section.name} char ${difference.section.char}` : ` · message ${difference.message + 1}`}`,
-                ]
-              : []),
-            ...(comparison.tools === "changed" || comparison.model === "changed"
-              ? [
-                  [
-                    ...(comparison.tools === "changed" ? ["Tool definitions changed"] : []),
-                    ...(comparison.model === "changed" ? ["Model changed"] : []),
-                  ].join(" · "),
-                ]
-              : []),
-            ...(comparison.providerState === "changed"
-              ? ["Replay state changed · wire impact is provider-dependent"]
-              : []),
-          ]
-        : [];
-      // 至少保留一个列表行、一个预览行和分隔线;短窗口先省略可在请求详情阅读的统计。
-      const headLimit = Math.max(1, rows - hints.length - 3);
-      const name = c.bold(c.text(main ? "Context · Next request" : "Context · Sub-session"));
-      const total = c.muted(native ? size : `${size} (estimate)`);
-      const title = packLines([name, total], "  ", inner);
-      const last = this.records().at(-1);
-      const measured = last && requestUsage(last);
-      const share = measured && cacheUsageLines(measured)[0]?.match(/[\d.]+%/)?.[0];
-      const lastLine = !last
-        ? "No API request yet"
-        : measured
-          ? `Last API #${last.n}: ${fmtTok(measured.inputTokens)} input tok measured · ${share ? `cache ${share}` : "cache not reported"}`
-          : `Last API #${last.n}: input usage not reported`;
-      // 口径只留一行:放不下时用短的那句。
-      const scope = main
-        ? [
-            "Excludes images, opaque blocks, provider framing and your draft; sending may compact or add context",
-            "Excludes images, opaque blocks, provider framing and your draft",
-            "Excludes images, opaque blocks, framing and your draft",
-          ]
-        : [
-            "Message text only: no tool definitions, images, opaque blocks or provider framing",
-            "Text only: no tools, images, opaque blocks or framing",
-          ];
-      const head = [
-        ...title.map((line) => pad((title.length === 1 && spread(line, place, inner)) || line)),
-        ...(rows >= SHORT
-          ? [
-              pad(c.muted(lastLine)),
-              pad(c.subtle(scope.find((line) => line.length <= inner) ?? (scope.at(-1) as string))),
-            ]
-          : []),
-        ...(reason
-          ? [
-              pad(
-                c.notice(
-                  this.busy() && !this.busyNote
-                    ? `Context is read-only while running · ${K.esc} returns to transcript`
-                    : reason,
-                ),
-              ),
-            ]
-          : []),
-        ...(hasImages
-          ? [pad(c.notice("Image tokens unknown before next request · text only"))]
-          : []),
-        ...packLines(changes, " · ", inner).map((line) => pad(c.notice(line))),
-        ...(sessionLine ? [pad(sessionLine)] : []),
-      ].slice(0, headLimit);
-      if (head.length < headLimit) head.push(pad(c.subtle(workbenchHeader(inner))));
-      if (head.length < headLimit) head.push(pad(rule));
-      const maxTok = wb.rows.reduce(
-        (m, r) =>
-          r.kind === "message" || r.kind === "system" || r.kind === "tools"
-            ? Math.max(m, r.tok)
-            : m,
-        1,
-      );
-      const previewHeight = Math.min(
-        PREVIEW_LINES,
-        Math.max(1, rows - head.length - hints.length - 1 - Math.min(3, wb.rows.length)),
-      );
-      const preview = row
-        ? previewLines(events, wb, row, {
-            width: inner,
-            lines: previewHeight - 1,
-          })
-        : [];
-      const foot = [
-        pad(rule),
-        ...fill(preview.slice(0, previewHeight).map(pad), previewHeight),
-        ...hints,
-      ];
-      const viewport = rows - head.length - foot.length;
-      this.lastViewport = viewport;
-      let body: string[];
-      if (wb.rows.length === 0) body = [pad(c.subtle("no messages yet"))];
-      else {
-        const start = windowStart(this.messageSelected, wb.rows.length, viewport);
-        body = wb.rows.slice(start, start + viewport).map((r, i) =>
-          pad(
-            workbenchLine(events, r, {
-              selected: start + i === this.messageSelected,
-              width: inner,
-              maxTok,
-            }),
-          ),
-        );
-      }
-      return [...head, ...fill(body, viewport), ...foot];
-    }
-
-    if (this.mode === "actions") {
-      const row = this.selectedRow();
-      const r = row?.kind === "message" || row?.kind === "system" ? row.row : undefined;
-      if (!r) {
-        this.mode = "composition";
-        return this.render(width);
-      }
-      const { view, items } = this.contextMenu(r);
-      const sel = Math.max(
-        0,
-        items.findIndex((item) => item.action === this.actionSelected),
-      );
-      this.actionSelected = items[sel]?.action ?? "view";
-      const m = r.message;
-      const edited = view.fields.some((field) => field.edited);
-      const title = `${c.bold(c.text(truncateToWidth(contextTitle(r), Math.max(12, inner - 30))))}  ${c.muted(`≈${messageTokens(m)} tok${edited ? ` · ${c.notice("edited")}` : ""}${r.stages.includes("unknown-result") ? " · result unknown" : ""}`)}`;
-      const head = [...(rows < SHORT ? [pad(title)] : titled(title)), pad(rule)];
-      const chosen = items[sel] as ActionItem;
-      const foot = [
-        pad(rule),
-        ...controls(
-          rows < 12
-            ? `${K.move} choose · ${K.enter} · ${K.esc}`
-            : `${K.move} or 1–9 choose · ${K.enter} run · ${K.page} details · ${K.esc} back`,
-        ),
-      ];
-      const available = Math.max(3, rows - head.length - foot.length);
-      const listHeight = Math.min(items.length, Math.max(1, Math.floor(available / 2)));
-      const start = windowStart(sel, items.length, listHeight);
-      const list = items.slice(start, start + listHeight).map((item, i) => {
-        const index = start + i;
-        return pad(
-          index === sel
-            ? selectedText(`${G.cursor} ${index + 1}  ${item.label}`)
-            : `  ${c.muted(`${index + 1}  ${item.label}`)}`,
-        );
-      });
-      const reason = this.contextReadOnlyReason();
-      const details = [
-        ...(reason ? [c.notice(reason)] : []),
-        ...consequenceOf(chosen.action, r, view, this.deps.currentProvider?.())
-          .split("\n")
-          .map((line, i) => (i === 0 ? c.text(line) : c.muted(line))),
-        c.subtle(chosen.hint),
-      ].flatMap((line) => wrapTextWithAnsi(line, inner - 2).map((part) => `  ${part}`));
-      // 说明与选项隔一行;屏幕矮到放不全说明时不隔。
-      const gap = available - listHeight - 2 >= details.length ? 1 : 0;
-      const viewport = Math.max(1, available - listHeight - 1 - gap);
-      this.lastViewport = viewport;
-      this.scroll = Math.min(this.scroll, Math.max(0, details.length - viewport));
-      return [
-        ...head,
-        ...list,
-        ...(gap ? [""] : []),
-        pad(
-          heading("Details") +
-            (details.length > viewport
-              ? c.subtle(
-                  ` ${this.scroll + 1}-${Math.min(details.length, this.scroll + viewport)}/${details.length}`,
-                )
-              : ""),
-        ),
-        ...fill(details.slice(this.scroll, this.scroll + viewport).map(pad), viewport),
-        ...foot,
-      ];
-    }
-
-    if (this.mode === "message") {
-      const row = this.selectedRow();
-      const r = row?.kind === "message" || row?.kind === "system" ? row.row : undefined;
-      if (!r) {
-        this.mode = "composition";
-        return this.render(width);
-      }
-      const crows = this.composition().rows;
-      const title = `${c.bold(c.text(truncateToWidth(contextTitle(r), Math.max(12, inner - 24))))}  ${c.subtle(`message ${r.i} of ${crows.length}`)}`;
-      const head = [...titled(title), pad(rule)];
-      const content = this.cached(cacheKey(`message:${r.event}:${r.i}`), () =>
-        wrapLines(compositionLines(events, r, inner), inner),
-      );
-      return this.scrollable(
-        head,
-        content,
-        `${K.move} scroll · ${K.page} page · ${pairLabel("app.inspector.previousItem", "app.inspector.nextItem", " ")} message · ${K.esc} back`,
-        rows,
-        pad,
-        rule,
-      );
-    }
-
-    if (this.mode === "sections") {
-      const view = this.sections();
-      const list = view.fields;
-      const title = this.contentBlocks
-        ? `${c.bold(c.text("Content blocks"))}  ${c.muted(`event #${this.systemTarget} · ${plural(list.length, "block")}`)}`
-        : `${c.bold(c.text("System prompt"))}  ${c.muted(`${plural(list.length, "section")} · ≈${estimateTokens(systemText(systemAt(events)))} text tok`)}`;
-      const head = [...titled(title), pad(rule)];
-      const foot = [
-        pad(rule),
-        ...controls(
-          this.contentBlocks
-            ? `${K.move} choose · ${K.enter} edit text block · images read-only · ${K.esc} back`
-            : `${K.move} or 1–9 choose · ${K.enter} turn on or off · ${keyLabel("app.inspector.edit")} edit text · ${keyLabel("app.inspector.addSection")} ${list.some((section) => section.section === "custom") ? "edit" : "add"} custom · ${K.page} page · ${K.esc} back`,
-        ),
-      ];
-      const reason = this.busyNote ?? this.contextReadOnlyReason();
-      const details = wrapTextWithAnsi(
-        reason
-          ? c.notice(reason)
-          : c.subtle(
-              this.contentBlocks
-                ? "Changes only the selected text block. Images and other blocks stay in place."
-                : "Changes this session's next input · /edit N system <section-id> edits a section",
-            ),
-        inner,
-      ).map(pad);
-      const available = Math.max(1, rows - head.length - foot.length);
-      const detailHeight = Math.min(details.length, Math.max(0, available - 1));
-      const viewport = available - detailHeight;
-      this.lastViewport = viewport;
-      const offset = windowStart(this.sectionSelected, list.length, viewport);
-      const body: string[] = [];
-      list.slice(offset, offset + viewport).forEach((section, k) => {
-        const i = offset + k;
-        const first =
-          section.preview ??
-          section.current
-            .split("\n")
-            .find((line) => line.trim())
-            ?.trim() ??
-          section.source ??
-          "";
-        let line: string;
-        if (this.contentBlocks) {
-          line = `${i + 1}  ${section.name} · ${section.readOnlyReason ? "read-only" : "editable"} · ${truncateToWidth(first, Math.max(1, inner - 29))}`;
-        } else {
-          const tok = estimateTokens(section.current);
-          const state = section.enabled ? "on " : "off";
-          const label = `${section.name ?? section.section} [${section.section}]`;
-          line = `${i + 1}  ${label.padEnd(28)} ${state}  ${`≈${tok}`.padStart(6)}   ${truncateToWidth(first, Math.max(10, inner - 50))}`;
-        }
-        body.push(
-          pad(
-            i === this.sectionSelected
-              ? selectedText(`${G.cursor} ${line}`)
-              : `  ${(this.contentBlocks ? !section.readOnlyReason : section.enabled) ? c.muted(line) : c.subtle(line)}`,
-          ),
-        );
-      });
-      if (!list.length) body.push(pad(c.subtle("No system sections in this session.")));
-      return [...head, ...fill(body, viewport), ...details.slice(0, detailHeight), ...foot];
-    }
-
-    if (this.mode === "covered") {
-      const row = this.selectedRow();
-      if (row?.kind !== "covered") {
-        this.mode = "composition";
-        return this.render(width);
-      }
-      const title = `${c.bold(c.text("Earlier context"))}  ${c.muted(`${plural(row.count, "message")} · ≈${fmtTok(row.tok)} tok`)}  ${c.subtle("originals kept after compaction")}`;
-      const head = [...titled(title), pad(rule)];
-      const content = this.cached(cacheKey(`covered:${row.from}:${row.upTo}`), () =>
-        wrapLines(coveredLines(events, row), inner),
-      );
-      return this.scrollable(
-        head,
-        content,
-        `${K.move} scroll · ${K.page} page · ${K.esc} back`,
-        rows,
-        pad,
-        rule,
-      );
-    }
-
-    if (this.mode === "compaction") {
-      const comps = this.compactions();
-      const rec = comps[this.compactionSelected];
-      if (!rec) {
-        this.mode = "compactions";
-        return this.render(width);
-      }
-      const tabs = this.tabs(COMPACTION_SECTIONS, this.compactionSection);
-      const title = `${c.bold(c.text(`Compaction #${rec.n}`))}  ${c.text(visibleSourceText(strategyLabel(rec.event.strategy)))}  ${c.subtle(visibleSourceText(clock(rec.event.at)))}  ${c.subtle(`(${this.compactionSelected + 1}/${comps.length})`)}`;
-      const head = [...titled(title), pad(tabs), pad(rule)];
-      const content = this.cached(
-        cacheKey(`compaction:${rec.index}:${this.compactionSection}`),
-        () => wrapLines(compactionLines(events, rec, this.compactionSection, inner), inner),
-      );
-      return this.scrollable(
-        head,
-        content,
-        `${K.move} scroll · ${K.page} · ${K.sides} or 1–4 section · ${pairLabel("app.inspector.previousItem", "app.inspector.nextItem", " ")} compaction · ${K.esc} back`,
-        rows,
-        pad,
-        rule,
-      );
-    }
-
-    const recs = this.records();
-    const rec = recs[this.selected];
-    if (!rec) {
-      this.mode = "list";
-      return this.render(width);
-    }
-    const tabs = this.tabs(SECTIONS, this.section, inner);
-    // 窄屏按次序去掉供应商名、总数、模型名;前缀与缓存总是写全,它们是这一行的结论。
-    const { model } = rec.request;
-    const named = (total: boolean, who: string) =>
-      [
-        c.bold(c.text(`Request #${rec.n}`)) + (total ? c.subtle(` of ${recs.length}`) : ""),
-        ...(who ? [c.text(who)] : []),
-        c.muted(prefixCacheLabel(this.prefixState(rec), rec)),
-      ].join("  ");
-    const titles = [
-      ...(rec.request.provider ? [named(true, `${rec.request.provider}/${model}`)] : []),
-      named(true, model),
-      named(false, model),
-      named(false, ""),
-    ];
-    const title = titles.find((text) => visibleWidth(text) <= inner) ?? named(false, "");
-    const headline = titled(title);
-    const head = [...headline, pad(tabs), pad(rule)];
-    if ((this.section === 3 || this.section === 6) && this.prepareBodies(rec)) {
-      const body = this.bodies.render(inner);
-      const action = `${K.move} block · ${K.enter} ${body.action} · ${K.page.replace("/Pg", "/")} read${rows < SHORT ? "" : ` · ${pairLabel("app.inspector.previousItem", "app.inspector.nextItem", " ")} request`} · ${K.esc} back`;
-      const context = body.context
-        ? truncateToWidth(
-            visibleWidth(`${body.position} · ${body.context}`) <= inner
-              ? `${body.position} · ${body.context}`
-              : body.context,
-            inner,
-          )
-        : `${body.position} · ${this.bodyEvidence}`;
-      const evidence = wrapTextWithAnsi(c.muted(context), inner);
-      const cache =
-        this.section === 3
-          ? cacheUsageLines(requestUsage(rec), inner).flatMap((line) =>
-              wrapTextWithAnsi(c.muted(line), inner),
-            )
-          : [];
-      // 先给身份、选中目标、块列表及真实换行后的操作提示留位置;块列表至少占屏幕的一半。
-      // 次要信息按优先级整组加入,渲染时仍保持原来的阅读顺序;放不下的组移到块列表末尾,滚动可读。
-      const footerHeight = scrollFooter(action, rows, inner, body.lines.length).length;
-      let room = Math.max(0, rows - footerHeight - 2 - Math.max(2, Math.ceil(rows / 2)));
-      // 说明行放不下就移到块列表末尾;页签、分隔线和焦点提示是界面框架,放不下就不画。
-      const moved: string[] = [];
-      const takeRows = (lines: string[], movable = true): string[] => {
-        if (lines.length > room) {
-          if (movable) moved.push(...lines);
-          return [];
-        }
-        room -= lines.length;
-        return lines.map(pad);
-      };
-      const sectionHead = takeRows([tabs], false);
-      const origin = takeRows(evidence.slice(0, 1));
-      const definitions = takeRows(evidence.slice(1));
-      const measured = takeRows(cache.slice(0, 1));
-      const scale = takeRows(cache.slice(1));
-      const separator = takeRows([rule], false);
-      const bodyHead = [
-        // 怎样回去自占一行时,放得下才画。
-        ...(headline.length === 1 || room >= 1 ? headline : [pad(title)]),
-        ...sectionHead,
-        ...origin,
-        ...definitions,
-        ...measured,
-        ...scale,
-        pad(
-          c.text(
-            `Selected · ${body.selected} · ${body.action === "collapse" ? "expanded" : "collapsed"}`,
-          ),
-        ),
-        ...separator,
-      ];
-      const lines = moved.length
-        ? [...body.lines, "", c.muted(`── Request notes (moved here for space) ──`), ...moved]
-        : body.lines;
-      return this.scrollable(bodyHead, lines, action, rows, pad, rule, body.focus);
-    }
-    const build = () => wrapLines(this.sectionLines(rec, this.section, inner), inner);
-    // 旁路流在请求完成前持续变化,不一定追加内核事件。仅正在查看的实录分区跳过缓存。
-    const streaming =
-      !rec.response &&
-      !rec.error &&
-      !rec.usage &&
-      !rec.compaction &&
-      [1, 4, 5, 6].includes(this.section);
-    const content = streaming
-      ? build()
-      : this.cached(cacheKey(`detail:${rec.index}:${this.section}`), build);
-    return this.scrollable(
-      head,
-      content,
-      width < 90
-        ? `${K.move} scroll · ${pairLabel("app.inspector.previousItem", "app.inspector.nextItem", " ")} request · ${K.esc} back`
-        : `${K.move} scroll · ${K.page} · ${K.sides} or 1–7 section · ${pairLabel("app.inspector.previousItem", "app.inspector.nextItem", " ")} request · ${keyLabel("app.inspector.timeline")} timeline · ${K.esc} back`,
-      rows,
-      pad,
-      rule,
-    );
-  }
-
   /** 带位置提示的视口:头部固定,内容按 scroll 裁切,尾部显示第几行到第几行。 */
   private scrollable(
+    { inner, rows, pad }: Canvas,
     head: string[],
     content: string[],
     hint: string,
-    rows: number,
-    pad: (s: string) => string,
-    rule: string,
     /** 要露出来的行(展开图片之前的行号);不在视口里就滚到它。 */
     focus?: number,
   ): string[] {
     // 一屏放得下时按“n lines”那种短写法算高度,否则按最长的位置算,滚动时高度不变。
     const total = content.length;
-    const whole = scrollFooter(hint, rows, visibleWidth(rule), total, { from: 1, to: total });
+    const whole = scrollFooter(hint, rows, inner, total, { from: 1, to: total });
     const footHeight =
       total <= rows - head.length - whole.length
         ? whole.length
-        : scrollFooter(hint, rows, visibleWidth(rule), total).length;
+        : scrollFooter(hint, rows, inner, total).length;
     const viewport = Math.max(1, rows - head.length - footHeight);
     this.lastViewport = viewport;
     // 图片占位行在这里才知道宽高:换成记号行,一张图最高占满视口。展开后行号后移,焦点跟着换算。
-    const width = visibleWidth(rule);
     const cells = this.deps.imageWidthCells;
     const plain = content;
-    content = expandImageSlots(plain, width, viewport, cells);
+    content = expandImageSlots(plain, inner, viewport, cells);
     if (focus !== undefined) {
       const at =
         content === plain
           ? focus
-          : expandImageSlots(plain.slice(0, focus), width, viewport, cells).length;
+          : expandImageSlots(plain.slice(0, focus), inner, viewport, cells).length;
       if (at < this.scroll || at >= this.scroll + viewport - 2) this.scroll = at;
     }
     const maxScroll = Math.max(0, content.length - viewport);
     this.scroll = Math.min(this.scroll, maxScroll);
     const slice = sliceImageLines(content, this.scroll, this.scroll + viewport);
     while (slice.length < viewport) slice.push("");
-    const foot = scrollFooter(hint, rows, width, content.length, {
+    const foot = scrollFooter(hint, rows, inner, content.length, {
       from: this.scroll + 1,
       to: Math.min(content.length, this.scroll + viewport),
     });

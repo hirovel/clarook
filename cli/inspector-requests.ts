@@ -10,6 +10,7 @@ import {
   editState,
   isProjected,
   type Message,
+  omittedEvents,
   requestMessages,
 } from "../src/messages.js";
 import {
@@ -352,7 +353,7 @@ export function prefixCacheLabel(state: PrefixState, rec: RequestRecord): string
 const INPUT_CELLS = 8;
 
 /** 各请求里最大的一次输入;列表的横条都按它画,一列看下来就是上下文怎样变大。 */
-export function largestInput(records: readonly RequestRecord[]): number {
+function largestInput(records: readonly RequestRecord[]): number {
   return Math.max(0, ...records.map((rec) => requestUsage(rec)?.inputTokens ?? 0));
 }
 
@@ -1019,7 +1020,7 @@ function wireText(value: unknown): string {
  * 请求正文的布局:顶层每个字段按发送顺序一行,写明里面是什么、多少字符。
  * 正文是什么协议就列什么字段(messages、input、system、instructions、tools 等),不按协议写死。
  */
-export function wireLayout(body: string): string[] {
+function wireLayout(body: string): string[] {
   let parsed: unknown;
   try {
     parsed = JSON.parse(body);
@@ -1238,6 +1239,20 @@ export function writtenLines(
   return lines;
 }
 
+/** 这条事件被当前的摘要或原生窗口替换掉了;摘要后面保留的目录事件不算,由内核的清单定。 */
+export function isCovered(
+  events: readonly AgentEvent[],
+  i: number,
+  state: ReturnType<typeof compactionState>,
+): boolean {
+  const e = events[i];
+  if (!e || !(state.summary || state.native)) return false;
+  if (i < state.coversFrom || i >= state.coversUpTo) return false;
+  return e.type === "session/directory"
+    ? omittedEvents(events).some((o) => o.event === i && o.reason === "covered")
+    : isProjected(e, events);
+}
+
 /** 单条事件的原样 JSON 视图。 */
 export function eventLines(events: readonly AgentEvent[], i: number): string[] {
   const e = events[i];
@@ -1252,8 +1267,10 @@ export function eventLines(events: readonly AgentEvent[], i: number): string[] {
     );
   } else if (e.type === "tool/result" && state.cleared.has(i)) {
     notes.push("replaced by a placeholder in the projection (original kept here)");
-  } else if (state.summary && i >= state.coversFrom && i < state.coversUpTo) {
-    notes.push("replaced by the summary in the projection (original kept here)");
+  } else if (isCovered(events, i, state)) {
+    notes.push(
+      `replaced by the ${state.native ? "native window" : "summary"} in the projection (original kept here)`,
+    );
   }
   return [
     c.subtle(`${JSON.stringify(e).length} chars · ${notes.join(" · ")}`),

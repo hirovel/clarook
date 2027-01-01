@@ -332,7 +332,7 @@ export interface ScrollRegion {
   lines: Rows;
 }
 /** 屏幕上的一行来自哪里:哪个滚动区的第几行内容;不在滚动区里时 region 为空。 */
-export interface RowSource {
+interface RowSource {
   region?: ScrollRegion;
   /** 这一行在它所属那组行里的下标。 */
   index: number;

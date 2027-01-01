@@ -70,7 +70,7 @@ export type ThemeColors = Record<ColorRole, Rgb> & {
 };
 export type Appearance = "dark" | "light";
 
-export const BUILTIN_THEMES = ["eagle", "raven"] as const;
+const BUILTIN_THEMES = ["eagle", "raven"] as const;
 export type BuiltinTheme = (typeof BUILTIN_THEMES)[number];
 
 /**
@@ -160,9 +160,9 @@ function build(spec: Spec, appearance: Appearance): ThemeColors {
 }
 
 /** 用终端自己 16 色的主题。不是色板公式的产物,自定义主题不能拿它作 base。 */
-export const SYSTEM_THEME = "system";
+const SYSTEM_THEME = "system";
 /** 可以直接点名的全部内置主题。 */
-export const THEME_NAMES = [...BUILTIN_THEMES, SYSTEM_THEME] as const;
+const THEME_NAMES = [...BUILTIN_THEMES, SYSTEM_THEME] as const;
 
 /**
  * system:强调色取终端色板的品红,报错红、提示黄、成功绿;正文是终端的缺省前景色。
@@ -200,7 +200,7 @@ function buildSystem(appearance: Appearance): ThemeColors {
 }
 
 const built = new Map<string, ThemeColors>();
-export function systemTheme(appearance: Appearance): ThemeColors {
+function systemTheme(appearance: Appearance): ThemeColors {
   const key = `${SYSTEM_THEME}/${appearance}`;
   let theme = built.get(key);
   if (!theme) {
@@ -231,7 +231,7 @@ const MIN_CONTRAST: Partial<Record<ColorRole, number>> = {
 };
 
 /** 按终端实际的底色核对每个角色,不够的只调明度。知道底色时才做;不知道就用色板原值。 */
-export function adaptTheme(theme: ThemeColors, background: Rgb): ThemeColors {
+function adaptTheme(theme: ThemeColors, background: Rgb): ThemeColors {
   // 终端色板的颜色归终端管,这里没有可调的色值。
   if (theme.ansi) return theme;
   const adapted = { ...theme };
@@ -269,7 +269,7 @@ const painted = (theme: ThemeColors): ColorRole[] =>
  * 终端的深浅或底色变了:当前主题按新的状况重新选一组并核对对比度。色板换了返回 true。
  * 主题文件此刻读不了、或色板不是按名字解析来的,都保持原样。
  */
-export function followTerminalLook(look: TerminalLook): boolean {
+function followTerminalLook(look: TerminalLook): boolean {
   observed = look;
   try {
     return resolveAgain();
@@ -324,7 +324,7 @@ function indexRemap(): Map<string, string> {
   return remap256;
 }
 /** 把行里旧色板的色值换成当前色板的。没有切换过时返回原数组。 */
-export function retoneLines(lines: string[]): string[] {
+function retoneLines(lines: string[]): string[] {
   if (remap.size === 0) return lines;
   const indexes = trueColor ? undefined : indexRemap();
   return lines.map((line) =>
@@ -701,7 +701,7 @@ export function selectedText(text: string): string {
   return c.accent(c.bold(text));
 }
 
-export const selectListTheme: SelectListTheme = {
+const selectListTheme: SelectListTheme = {
   selectedText,
   description: (t) => c.muted(t),
   scrollInfo: (t) => c.subtle(t),

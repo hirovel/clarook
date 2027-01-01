@@ -36,7 +36,7 @@ export function pinKeyPlatform(platform: KeyPlatform | undefined): void {
 /** 没有明说平台时用的那个:定过就用定下的,否则探测。 */
 export const defaultKeyPlatform = (): KeyPlatform => pinned ?? keyPlatform();
 
-export interface KeybindingDefinition {
+interface KeybindingDefinition {
   defaultKeys: KeyId | readonly KeyId[];
   /** 这个平台上换用的缺省键;没写的平台用 defaultKeys。 */
   platformKeys?: Partial<Record<KeyPlatform, KeyId | readonly KeyId[]>>;

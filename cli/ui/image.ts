@@ -15,7 +15,7 @@ export function setCellSize(size: ImageSize): void {
 }
 
 /** 图片按比例缩进给定的格数里,占多少列多少行。 */
-export function fitImage(
+function fitImage(
   image: ImageSize,
   maxColumns: number,
   maxRows: number | undefined,
@@ -164,11 +164,7 @@ export interface ImageOptions {
 }
 
 /** 终端显示不了图片时的一行文字说明。 */
-export function imageFallback(
-  mimeType: string,
-  size: ImageSize | undefined,
-  filename?: string,
-): string {
+function imageFallback(mimeType: string, size: ImageSize | undefined, filename?: string): string {
   const parts: string[] = [];
   if (filename) {
     const home = homedir();
