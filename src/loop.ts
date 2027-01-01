@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { HOOK_CANCELLED, waitForHook } from "./cancellable.js";
 import {
   type CompactionInput,
   type CompactionPayload,
@@ -68,6 +69,8 @@ import { cloneToolValue } from "./tool-values.js";
 import type { Tool } from "./tools.js";
 import { VERSION } from "./version.js";
 
+export { waitForHook };
+
 // ---------- 策略槽(全部是开放接口,内置实现无特权,自定义实现从外部注入) ----------
 
 /** 终止策略:每个 step 结束后询问。返回 null 继续,返回字符串 = 停下的理由。 */
@@ -81,7 +84,7 @@ export type TerminationPolicy = ((state: { steps: number }) => string | null) & 
 };
 
 /** 缺省不设步数上限,循环到模型不再调工具为止。 */
-export const untilIdle: TerminationPolicy = () => null;
+const untilIdle: TerminationPolicy = () => null;
 
 /** 步数上限停下时的理由;判断“是不是被步数上限停下”只拿它逐字比较,不在别处匹配前缀。 */
 export const stepLimitReason = (limit: number) => `step limit ${limit} reached`;
@@ -136,35 +139,6 @@ export type ExecutionPolicy = "sequential" | "parallel";
 
 export type TurnOutcome = "idle" | "aborted" | { stopped: string };
 export type TerminalTurnFailure = Readonly<{ source: "provider"; error: unknown }>;
-export const HOOK_CANCELLED = Symbol("hook cancelled");
-
-/** 只取消本地等待;通知仍交给宿主,迟到结果与拒绝均有接收者。 */
-export function waitForHook<T>(
-  invoke: () => T | Promise<T>,
-  signal?: AbortSignal,
-): Promise<T | typeof HOOK_CANCELLED> {
-  return new Promise((resolve, reject) => {
-    const cancel = () => {
-      signal?.removeEventListener("abort", cancel);
-      resolve(HOOK_CANCELLED);
-    };
-    if (!signal?.aborted) signal?.addEventListener("abort", cancel, { once: true });
-    Promise.resolve()
-      .then(invoke)
-      .then(
-        (value) => {
-          signal?.removeEventListener("abort", cancel);
-          resolve(signal?.aborted ? HOOK_CANCELLED : value);
-        },
-        (error) => {
-          signal?.removeEventListener("abort", cancel);
-          if (signal?.aborted) resolve(HOOK_CANCELLED);
-          else reject(error);
-        },
-      );
-    if (signal?.aborted) resolve(HOOK_CANCELLED);
-  });
-}
 /** 用户与扩展共用原投递队列，正文身份在真正接纳时写入各自事实。 */
 export type QueuedMessage =
   | string
@@ -360,11 +334,6 @@ export function compactionThreshold(
 
 const defaultIsOverflow = (err: Error): boolean => isContextOverflow(err);
 
-/**
- * 给策略用的 provider 包装:策略每发一次模型请求,日志里就多一条 reason 为 compaction 的 request
- * (以及其间的 retry / request/error)。摘要请求把整段上下文发给了模型,和正常步一样必须可见。
- * 响应不是 assistant/message —— 它不进投影;随后的 compaction 事件就是它的结果。
- */
 /** 槽里的供应商钩子转成一次调用的选项。 */
 export function providerHooks(
   slots: TurnDeps["slots"],
@@ -375,6 +344,11 @@ export function providerHooks(
   };
 }
 
+/**
+ * 给策略用的 provider 包装:策略每发一次模型请求,日志里就多一条 reason 为 compaction 的 request
+ * (以及其间的 retry / request/error)。摘要请求把整段上下文发给了模型,和正常步一样必须可见。
+ * 响应不是 assistant/message —— 它不进投影;随后的 compaction 事件就是它的结果。
+ */
 export function recordingProvider(
   log: EventLog,
   source: Provider | (() => Provider),
@@ -395,23 +369,33 @@ export function recordingProvider(
     assertNativeSource(provider, input);
     return provider;
   };
-  const compact: NonNullable<Provider["compact"]> = async (input, callOpts = {}) => {
-    const provider = providerFor(input);
+  /** 发送前的请求事实;facts 是文字与原生两种调用各自多记的几项。 */
+  const recordRequest = (
+    provider: Provider,
+    messages: Message[],
+    estimatedTokens: number | null,
+    facts: Pick<Extract<AgentEvent, { type: "request" }>, "operation" | "effort" | "maxTokens">,
+  ): number => {
     if (opts.model) opts.onRequestModel?.(opts.model, log.events.length);
-    const request = log.append({
+    return log.append({
       type: "request",
       at: now(),
       version: VERSION,
       model: provider.model,
       ...(opts.model && modelRequestFacts(opts.model)),
-      messages: input.messages.length,
+      messages: messages.length,
       tools: [],
-      estimatedTokens: input.native ? null : estimateInput(input.messages),
+      estimatedTokens,
       ...(opts.threshold !== undefined && { threshold: opts.threshold }),
       reason: "compaction",
-      operation: "compact",
-      body: describeRequestBody(log.events, input.messages),
+      ...facts,
+      body: describeRequestBody(log.events, messages),
     });
+  };
+  const compact: NonNullable<Provider["compact"]> = async (input, callOpts = {}) => {
+    const provider = providerFor(input);
+    const estimated = input.native ? null : estimateInput(input.messages);
+    const request = recordRequest(provider, input.messages, estimated, { operation: "compact" });
     return compactRecorded(log, request, provider, input, {
       ...callOpts,
       ...(opts.onRequest && { onRequest: opts.onRequest }),
@@ -439,21 +423,9 @@ export function recordingProvider(
         const { messages } = input;
         const { effort: requestedEffort, ...rest } = callOpts;
         const effort = opts.model ? opts.model.effort : (requestedEffort ?? opts.effort);
-        if (opts.model) opts.onRequestModel?.(opts.model, log.events.length);
-        const request = log.append({
-          type: "request",
-          at: now(),
-          version: VERSION,
-          model: provider.model,
-          ...(opts.model && modelRequestFacts(opts.model)),
-          messages: messages.length,
-          tools: [],
-          estimatedTokens: estimateInput(messages),
-          ...(opts.threshold !== undefined && { threshold: opts.threshold }),
-          reason: "compaction",
+        const request = recordRequest(provider, messages, estimateInput(messages), {
           ...(effort !== undefined && { effort }),
           ...(callOpts.maxTokens !== undefined && { maxTokens: callOpts.maxTokens }),
-          body: describeRequestBody(log.events, messages),
         });
         return completeRecorded(log, request, provider, input, [], {
           ...rest,
@@ -904,6 +876,13 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
     }
     return 0;
   };
+  /** 步边界能送的都送:后台报告、纠正消息。返回模型还欠几条要答。 */
+  const drainStep = () => (deps.drainTasks?.() ?? 0) + (steering("step") ? drain("step") : 0);
+  /** 自然结束前等过别的事:等待期间到的留言先按步边界送,没有再按回合边界送。 */
+  const drainLate = () => {
+    const injected = drainStep();
+    return injected === 0 && steering("turn") ? drain("turn") : injected;
+  };
   const facts = { ...DEFAULT_FACTS, ...deps.facts };
   const planReminder = deps.planReminder ?? DEFAULT_PLAN_REMINDER;
   let steps = 0;
@@ -1132,7 +1111,7 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
 
     // step 边界。审批等待发生在上面的执行阶段,此处才排队列 —— 留言永不落进确认窗口(硬规矩)。
     // 计划久未更新且还有未完成项:复述一次,算作这一步边界的注入。
-    let injected = (deps.drainTasks?.() ?? 0) + (steering("step") ? drain("step") : 0);
+    let injected = drainStep();
     if (signal?.aborted) return "aborted";
     if (
       turn.stopReason === "tool" &&
@@ -1152,30 +1131,10 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
         (cfg.trigger ?? "threshold") === "threshold" &&
         (cfg.timing ?? "before-and-after-turn") === "before-and-after-turn"
       ) {
-        try {
-          const next = buildRequestContext(deps, model);
-          if (exceedsThreshold(next) && !compactionStuck(log, next)) {
-            const compacted = await compactContext(deps, cfg, "after-turn", undefined, model);
-            if (compacted.applied) restatePlan(log, "compacted", steps);
-          }
-        } catch (err) {
-          if (signal?.aborted) return "aborted";
-          // 回答已保存;整理失败只报告本次整理，不把任务或工具再跑一次。
-          log.append({
-            type: "decision",
-            at: now(),
-            slot: "compaction",
-            reason: "failed",
-            error: errorMessage(err),
-            images: deriveMessages(log.events).some(
-              (message) => message.role === "user" && !!message.images?.length,
-            ),
-          });
-        }
+        await compactAfterTurn(deps, cfg, model, steps);
         if (signal?.aborted) return "aborted";
         // 整理的await期间仍可收到新留言，不能直接以idle结束并把它们遗留在队列。
-        injected = (deps.drainTasks?.() ?? 0) + (steering("step") ? drain("step") : 0);
-        if (injected === 0 && steering("turn")) injected = drain("turn");
+        injected = drainLate();
         if (signal?.aborted) return "aborted";
       }
       if (injected === 0 && beforeIdle) {
@@ -1192,8 +1151,7 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
         if (stopping != null) return "idle";
         // 等待期间收到的留言与整理之后一样排空;之后送达的不再审查。
         if (injected === 0) {
-          injected = (deps.drainTasks?.() ?? 0) + (steering("step") ? drain("step") : 0);
-          if (injected === 0 && steering("turn")) injected = drain("turn");
+          injected = drainLate();
           if (signal?.aborted) return "aborted";
         }
       }
@@ -1206,6 +1164,34 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
       log.append({ type: "decision", at: now(), slot: "termination", steps, reason });
       return { stopped: reason };
     }
+  }
+}
+
+/** 自然结束后的检查:下一次请求已会超阈值就先整理。回答已保存,整理失败只记下来,不把任务或工具再跑一次。 */
+async function compactAfterTurn(
+  deps: TurnDeps,
+  cfg: CompactionConfig,
+  model: ResolvedModel | undefined,
+  steps: number,
+): Promise<void> {
+  const { log } = deps;
+  try {
+    const next = buildRequestContext(deps, model);
+    if (!exceedsThreshold(next) || compactionStuck(log, next)) return;
+    const compacted = await compactContext(deps, cfg, "after-turn", undefined, model);
+    if (compacted.applied) restatePlan(log, "compacted", steps);
+  } catch (err) {
+    if (deps.signal?.aborted) return;
+    log.append({
+      type: "decision",
+      at: now(),
+      slot: "compaction",
+      reason: "failed",
+      error: errorMessage(err),
+      images: deriveMessages(log.events).some(
+        (message) => message.role === "user" && !!message.images?.length,
+      ),
+    });
   }
 }
 
@@ -1264,13 +1250,16 @@ export function describeRequestBody(
   messages: Message[],
 ): { prefixEvents: number; tail: Message[] } {
   const same = (a: Message, b: Message) => a === b || JSON.stringify(a) === JSON.stringify(b);
+  /** 这段投影是正文的开头时,正文就是“它加上余下的尾部”。 */
+  const from = (prefixEvents: number, prefix: Message[]) =>
+    prefix.length <= messages.length &&
+    prefix.every((message, index) => same(message, messages[index] as Message))
+      ? { prefixEvents, tail: messages.slice(prefix.length) }
+      : undefined;
   const current = composeContext(events);
+  const whole = from(events.length, current.messages);
+  if (whole) return whole;
   const route = history(events);
-  if (
-    current.messages.length <= messages.length &&
-    current.messages.every((message, index) => same(message, messages[index] as Message))
-  )
-    return { prefixEvents: events.length, tail: messages.slice(current.messages.length) };
   const first = current.messages.findIndex(
     (message, index) => !same(message, messages[index] as Message),
   );
@@ -1290,12 +1279,8 @@ export function describeRequestBody(
     });
   const candidate = current.provenance[first]?.event;
   if (opaqueOnly && candidate !== undefined && candidate >= 0) {
-    const prefix = composeContext(events, candidate).messages;
-    if (
-      prefix.length <= messages.length &&
-      prefix.every((message, index) => same(message, messages[index] as Message))
-    )
-      return { prefixEvents: candidate, tail: messages.slice(prefix.length) };
+    const found = from(candidate, composeContext(events, candidate).messages);
+    if (found) return found;
   }
   // 分叉点之后前缀没被改写时,更晚的投影在 first 处仍是当前那一条,与正文不等,回扫必然越过它们;
   // 分叉消息的来源事件 candidate 处的投影若是正文前缀,它就是回扫的答案,只需验这一次。
@@ -1311,22 +1296,14 @@ export function describeRequestBody(
     ![...toolReplayEvidence(events).omittedAt.values()].some((at) => at >= candidate)
   ) {
     const head = history(events, candidate).head;
-    const prefix = composeContext(events, candidate).messages;
-    if (
-      (head < 0 || route.has(head)) &&
-      prefix.length <= messages.length &&
-      prefix.every((message, index) => same(message, messages[index] as Message))
-    )
-      return { prefixEvents: candidate, tail: messages.slice(prefix.length) };
+    const found = from(candidate, composeContext(events, candidate).messages);
+    if (found && (head < 0 || route.has(head))) return found;
   }
   for (let k = events.length; k >= 0; k--) {
     const head = history(events, k).head;
     if (head >= 0 && !route.has(head)) continue;
-    const derived = composeContext(events, k).messages;
-    if (derived.length > messages.length) continue;
-    if (derived.every((m, i) => same(m, messages[i] as Message))) {
-      return { prefixEvents: k, tail: messages.slice(derived.length) };
-    }
+    const found = from(k, composeContext(events, k).messages);
+    if (found) return found;
   }
   return { prefixEvents: 0, tail: messages };
 }

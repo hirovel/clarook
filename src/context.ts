@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { type AgentEvent, isConversationRequest, type Usage } from "./events.js";
-import { history } from "./history.js";
+import { history, nestedCall } from "./history.js";
 import {
   type Composition,
   compactionState,
@@ -131,7 +131,7 @@ export function contextSize(
       rewritesPrefix(e) ||
       ((e.type === "user/message" || e.type === "custom/message") && e.images?.length) ||
       (e.type === "tool/result" &&
-        !(e.callEvent !== undefined && events[e.callEvent]?.type === "tool/call") &&
+        nestedCall(e, events) === undefined &&
         contentBlocks(e.content).some((block) => block.type === "image"))
     )
       break;

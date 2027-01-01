@@ -1,17 +1,17 @@
 import { resolve } from "node:path";
 import { type DefaultSessionInfo, prepareDefaultSession } from "../cli/sdk-default.js";
 import type { Agent, AgentOptions } from "./agent.js";
+import { cancellable } from "./cancellable.js";
 import { type HistoryPosition, history, setHistoryLabel } from "./history.js";
 import { EventLog } from "./log.js";
 import { errorMessage } from "./providers/errors.js";
 import type { SdkExtensionOptions, SdkResources } from "./resource-types.js";
 import { prepareSdkBinding, type SdkBinding } from "./sdk-binding.js";
 import { SessionLogOwner } from "./session-log-owner.js";
-import {
-  cancellable,
-  type LifecycleErrorPolicy,
-  type LoadedBeforeOperationHandler,
-  type NavigationResult,
+import type {
+  LifecycleErrorPolicy,
+  LoadedBeforeOperationHandler,
+  NavigationResult,
 } from "./session-work.js";
 import type { Tool } from "./tools.js";
 

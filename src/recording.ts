@@ -642,8 +642,7 @@ export class Recording {
     return data;
   }
 
-  /** 原始字节;文件改前内容按字节恢复,不经过文本解码。 */
-  /** 正文的原始字节。公开类型用 Uint8Array,SDK 使用方不需要 Node 的类型定义。 */
+  /** 正文的原始字节;文件改前内容按字节恢复,不经过文本解码。公开类型用 Uint8Array,SDK 使用方不需要 Node 的类型定义。 */
   readBytes(ref: ContentRef): Uint8Array {
     return this.bytesOf(ref);
   }
@@ -682,29 +681,15 @@ export class Recording {
       if (event.type !== "ext/event") continue;
       if (event.source === "recording" && event.kind === "body/gap") {
         const ref = event.payload.ref as ContentRef | undefined;
-        remember(ref);
         if (ref?.missingFrom !== undefined)
           gaps.set(ref.file, Math.min(gaps.get(ref.file) ?? Infinity, ref.missingFrom));
       }
-      const keys =
-        event.source === "recording"
-          ? ["sent", "received", "stored", "output"]
-          : event.source === "shell" && event.kind === "start"
-            ? ["output"]
-            : event.source === "mcp" && event.kind === "rpc"
-              ? ["bodyRef"]
-              : event.source === "files" && event.kind === "change"
-                ? ["before"]
-                : [];
-      for (const key of keys) {
-        if (
+      for (const [key, ref] of bodyRefs(event)) {
+        const replaced =
           key === "received" &&
           event.kind === "http/start" &&
-          superseded.has(`${event.payload.request}:${event.payload.attempt}`)
-        )
-          continue;
-        const ref = event.payload[key] as ContentRef | undefined;
-        remember(ref);
+          superseded.has(`${event.payload.request}:${event.payload.attempt}`);
+        if (!replaced) remember(ref);
       }
     }
     if (refs.size && !source)
@@ -744,6 +729,26 @@ export class Recording {
       if (target.error) throw new Error(target.error);
     }
   }
+}
+
+/** 一条旁路事件引用的正文,连同字段名。复制会话与提取路线都按这一张表找附件。 */
+export function bodyRefs(
+  event: Extract<AgentEvent, { type: "ext/event" }>,
+): [key: string, ref: ContentRef][] {
+  const keys =
+    event.source === "recording"
+      ? ["sent", "received", "stored", "output", "ref"]
+      : event.source === "shell" && event.kind === "start"
+        ? ["output"]
+        : event.source === "mcp" && event.kind === "rpc"
+          ? ["bodyRef"]
+          : event.source === "files" && event.kind === "change"
+            ? ["before"]
+            : [];
+  return keys.flatMap((key) => {
+    const ref = event.payload[key] as ContentRef | null | undefined;
+    return ref ? [[key, ref] as [string, ContentRef]] : [];
+  });
 }
 
 function encodeBody(raw: Buffer, base?: { file: string; data: Buffer }): Buffer {

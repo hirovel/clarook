@@ -23,7 +23,7 @@ export type SettingType = "bool" | "enum" | "number" | "text" | "list" | "map" |
 
 export type SettingValue = { label: string; note?: string };
 
-export const MCP_EXPOSURES = ["direct", "deferred", "codemode", "hidden"] as const;
+const MCP_EXPOSURES = ["direct", "deferred", "codemode", "hidden"] as const;
 export type McpExposure = (typeof MCP_EXPOSURES)[number];
 export const MCP_EXPOSURE_LABELS: Record<McpExposure, string> = {
   direct: "Direct",

@@ -1,12 +1,13 @@
 import { isDeepStrictEqual } from "node:util";
 import { type AgentEvent, now } from "./events.js";
-import { history } from "./history.js";
+import { history, isDialogue } from "./history.js";
 import { imageBytes, imageDescription } from "./images.js";
 import type { EventLog } from "./log.js";
 import {
   type Composition,
   compactionState,
   composeContext,
+  type EditValues,
   editState,
   type Message,
   omittedEvents,
@@ -88,13 +89,7 @@ type Plan = { writes: Change[]; effect: ContextEffect };
 /** 字段事实不出 module;调用者不必认识不同事件正文与思考的持久表达。 */
 function contextFields(
   event: AgentEvent | undefined,
-  edits: Partial<{
-    system: SystemPrompt;
-    text: string;
-    reasoning: string;
-    content: string;
-    blocks: Map<number, string>;
-  }> = {},
+  edits: Partial<EditValues> = {},
 ): ContextField[] {
   const field = (
     name: Exclude<EditField, "system">,
@@ -187,16 +182,7 @@ function contextFields(
   }
 }
 
-function droppable(event: AgentEvent | undefined): boolean {
-  return (
-    event?.type === "user/message" ||
-    event?.type === "custom/message" ||
-    event?.type === "task/report" ||
-    event?.type === "context/branch" ||
-    event?.type === "assistant/message" ||
-    (event?.type === "user/shell" && !event.excludeFromContext)
-  );
-}
+const droppable = (event: AgentEvent | undefined): boolean => !!event && isDialogue(event);
 
 function checkSections(prompt: SystemPrompt): void {
   if (typeof prompt === "string") return;
@@ -206,6 +192,55 @@ function checkSections(prompt: SystemPrompt): void {
     if (ids.has(section.id)) throw new Error(`Duplicate system section id: ${section.id}`);
     ids.add(section.id);
   }
+}
+
+/** 改一个字段的事件;键的顺序就是写进会话文件的顺序。 */
+function fieldEdit(
+  target: number,
+  field: Exclude<EditField, "system">,
+  value: string,
+  block: number | undefined,
+): Extract<Change, { type: "context/edit" }> {
+  return {
+    type: "context/edit",
+    at: "",
+    target,
+    field,
+    value,
+    ...(block !== undefined && { block }),
+  };
+}
+
+/** 一组写入会带来的影响:哪些消息离开当前输入,从哪条消息起前缀改变。 */
+function planWrites(
+  events: readonly AgentEvent[],
+  composition: Composition,
+  target: number,
+  writes: Change[],
+): Plan {
+  const dropped = writes.filter((item) => item.type === "context/drop").map((item) => item.target);
+  const excluded = dropped.length ? editState([...events, ...writes]).dropped : new Set<number>();
+  const removed = composition.provenance.flatMap((item, i) =>
+    excluded.has(item.event)
+      ? [{ event: item.event, message: composition.messages[i] as Message }]
+      : [],
+  );
+  const affected = composition.provenance.findIndex((item) =>
+    dropped.length ? excluded.has(item.event) : item.event === target,
+  );
+  const message = composition.messages[affected];
+  return {
+    writes,
+    effect: {
+      target,
+      fields: writes.flatMap((item) => (item.type === "context/edit" ? [item.field] : [])),
+      dropped,
+      removed,
+      opaqueDiscarded:
+        !dropped.length && message?.role === "assistant" && message.opaque !== undefined,
+      ...(affected >= 0 && { prefixFrom: affected }),
+    },
+  };
 }
 
 function evaluate(
@@ -276,33 +311,8 @@ function evaluate(
             ? `event #${target} is ${event?.type}; it never reaches the model, nothing to edit`
             : undefined);
   const mutationRestriction = unavailable || restriction;
-  const makePlan = (resolved: number, writes: Change[]): Plan => {
-    const dropped = writes
-      .filter((item) => item.type === "context/drop")
-      .map((item) => item.target);
-    const excluded = dropped.length ? editState([...events, ...writes]).dropped : new Set<number>();
-    const removed = composition.provenance.flatMap((item, i) =>
-      excluded.has(item.event)
-        ? [{ event: item.event, message: composition.messages[i] as Message }]
-        : [],
-    );
-    const affected = composition.provenance.findIndex((item) =>
-      dropped.length ? excluded.has(item.event) : item.event === resolved,
-    );
-    const message = composition.messages[affected];
-    return {
-      writes,
-      effect: {
-        target: resolved,
-        fields: writes.flatMap((item) => (item.type === "context/edit" ? [item.field] : [])),
-        dropped,
-        removed,
-        opaqueDiscarded:
-          !dropped.length && message?.role === "assistant" && message.opaque !== undefined,
-        ...(affected >= 0 && { prefixFrom: affected }),
-      },
-    };
-  };
+  const plan = (writes: (target: number) => Change[]): Plan | undefined =>
+    target === undefined ? undefined : planWrites(events, composition, target, writes(target));
   const offer = (
     action: ContextAction,
     reason: string | false | undefined,
@@ -311,30 +321,21 @@ function evaluate(
     if (reason) view.restrictions[action] = reason;
     else {
       view.actions.push(action);
-      const plan = createPlan?.();
-      if (plan) {
-        plans[action] = plan;
-        view.effects[action] = plan.effect;
+      const created = createPlan?.();
+      if (created) {
+        plans[action] = created;
+        view.effects[action] = created.effect;
       }
     }
   };
   const editPlan = (field: ContextField | undefined): Plan | undefined => {
-    if (target === undefined) return undefined;
     if (system !== undefined)
-      return makePlan(target, [
-        { type: "context/edit", at: "", target, field: "system", value: system },
+      return plan((at) => [
+        { type: "context/edit", at: "", target: at, field: "system", value: system },
       ]);
-    if (!field || field.field === "system") return undefined;
-    return makePlan(target, [
-      {
-        type: "context/edit",
-        at: "",
-        target,
-        field: field.field,
-        value: field.current,
-        ...(field.block !== undefined && { block: field.block }),
-      },
-    ]);
+    const name = field?.field;
+    if (!field || !name || name === "system") return undefined;
+    return plan((at) => [fieldEdit(at, name, field.current, field.block)]);
   };
   const main = fields.find((field) => !field.readOnlyReason) ?? fields[0];
   offer(
@@ -369,47 +370,31 @@ function evaluate(
     "restore",
     mutationRestriction || noEdits || edited.find((field) => field.readOnlyReason)?.readOnlyReason,
     () =>
-      target === undefined
-        ? undefined
-        : makePlan(
-            target,
-            event?.type === "session/start"
-              ? [
-                  {
-                    type: "context/edit",
-                    at: "",
-                    target,
-                    field: "system",
-                    value: event.system,
-                    note: "restore",
-                  },
-                ]
-              : edited.flatMap((field): Change[] =>
-                  field.field === "system"
-                    ? []
-                    : [
-                        {
-                          type: "context/edit",
-                          at: "",
-                          target,
-                          field: field.field,
-                          value: field.original,
-                          ...(field.block !== undefined && { block: field.block }),
-                          note: "restore",
-                        },
-                      ],
-                ),
-          ),
+      plan((at) =>
+        event?.type === "session/start"
+          ? [
+              {
+                type: "context/edit",
+                at: "",
+                target: at,
+                field: "system",
+                value: event.system,
+                note: "restore",
+              },
+            ]
+          : edited.flatMap((field): Change[] =>
+              field.field === "system"
+                ? []
+                : [{ ...fieldEdit(at, field.field, field.original, field.block), note: "restore" }],
+            ),
+      ),
   );
   offer(
     "drop",
     mutationRestriction ||
       (!droppable(event) &&
         `only user or assistant messages can be dropped (with their tool results); #${target} is ${event?.type}`),
-    () =>
-      target === undefined
-        ? undefined
-        : makePlan(target, [{ type: "context/drop", at: "", target }]),
+    () => plan((at) => [{ type: "context/drop", at: "", target: at }]),
   );
   const compacted = compactionState(events);
   const rewindRestriction =
@@ -430,17 +415,14 @@ function evaluate(
     "rewind",
     rewindRestriction || (!victims.length && `nothing after event #${target} to drop`),
     () =>
-      target === undefined
-        ? undefined
-        : makePlan(
-            target,
-            victims.map((index) => ({
-              type: "context/drop",
-              at: "",
-              target: index,
-              note: `rewind to #${target}`,
-            })),
-          ),
+      plan((at) =>
+        victims.map((index) => ({
+          type: "context/drop",
+          at: "",
+          target: index,
+          note: `rewind to #${at}`,
+        })),
+      ),
   );
   let latest: number | undefined;
   for (let i = composition.messages.length - 1; i >= 0; i--) {
@@ -455,7 +437,9 @@ function evaluate(
     () =>
       latest === undefined
         ? undefined
-        : makePlan(latest, [{ type: "context/drop", at: "", target: latest, note: "retry" }]),
+        : planWrites(events, composition, latest, [
+            { type: "context/drop", at: "", target: latest, note: "retry" },
+          ]),
   );
   view.fields = fields.map((field) => {
     const readOnlyReason = mutationRestriction || field.readOnlyReason;

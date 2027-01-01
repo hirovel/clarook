@@ -6,12 +6,13 @@ import { basename, dirname, join } from "node:path";
 import { type Static, type TSchema, Type } from "@sinclair/typebox";
 import { Value } from "@sinclair/typebox/value";
 import { Agent, type AgentOptions, type QueueMode } from "./agent.js";
+import { HOOK_CANCELLED, waitForHook } from "./cancellable.js";
 import { logUsage, type Price, type UsageTotals } from "./cost.js";
 import { type AgentEvent, now } from "./events.js";
 import { history } from "./history.js";
 import { jsonSnapshot } from "./json-snapshot.js";
 import { EventLog } from "./log.js";
-import { HOOK_CANCELLED, maxSteps, type TurnDeps, type TurnOutcome, waitForHook } from "./loop.js";
+import { maxSteps, type TurnDeps, type TurnOutcome } from "./loop.js";
 import { composeContext, editState } from "./messages.js";
 import {
   assertNativeSource,
@@ -617,6 +618,9 @@ export type TaskRun = {
   messages?: { text: string; state: "waiting" | "read" | "missed" }[];
 };
 
+/** 子会话的 id:早先是 sub-序号,现在是 sub-UUID。文件名与续聊参数都按它认。 */
+const CHILD_ID = /^sub-(?:\d+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/;
+
 /** 准备、执行和资源收尾都尚未交付终态;所有宿主共用这一分类。 */
 export function isActiveTask(run: Pick<TaskRun, "status">): boolean {
   return ["preparing", "running", "finalizing", "stopping"].includes(run.status);
@@ -634,6 +638,9 @@ type OwnedRun = {
   /** 已入队的用户原话,只供界面说明送到没有;内容与送达的事实在子日志里。 */
   notes: { id: string; text: string }[];
 };
+
+/** 续聊时接回的子会话。opened:日志由这次调用打开,准备失败时由它释放。 */
+type ResumedChild = { child?: TaskSessions; log?: EventLog; opened: boolean };
 
 /** 一份会话及其子孙日志的持有者,跨工具重建复用;最终保存和释放由宿主政策决定。 */
 export class TaskSessions {
@@ -674,7 +681,7 @@ export class TaskSessions {
     for (const file of files) {
       if (!file.startsWith(prefix) || !file.endsWith(".jsonl")) continue;
       const id = file.slice(prefix.length, -6);
-      if (!/^sub-(?:\d+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.test(id)) continue;
+      if (!CHILD_ID.test(id)) continue;
       const path = join(dirname(this.sourcePath), file);
       const held = retained?.findRetired(path);
       if (held) {
@@ -1034,6 +1041,43 @@ export class TaskSessions {
     return undefined;
   }
 
+  /** task 工具的 status、wait 与 cancel:只针对一次已有的运行。 */
+  private async control(
+    action: "status" | "wait" | "cancel",
+    id: string,
+    signal: AbortSignal,
+  ): Promise<ToolResult> {
+    if (action === "cancel") this.cancel(id);
+    const live = this.find(id);
+    if (action === "wait" && live && !live.settled) await waitForRun(live.completion, signal);
+    const run = this.runs().find((item) => item.run === id);
+    if (!run) throw new Error(`Unknown task run "${id}"`);
+    const imported = action === "wait" && !isActiveTask(run) && run.status !== "unknown";
+    return {
+      ...textResult(taskStatusText(run, imported)),
+      ...(imported && { details: { importedRun: run.run } }),
+      ...(run.status === "failed" && { isError: true }),
+    };
+  }
+
+  /** 按 id 找回要续聊的子会话:本进程开着的、换会话时留下的,或磁盘上的文件。 */
+  private reopen(id: string, path: string | undefined): ResumedChild {
+    if (this.preparing.has(id))
+      throw new Error(`Sub-agent ${id} is still preparing; wait for its result.`);
+    const known = this.children.get(id);
+    if (known?.running) throw new Error(`Sub-agent ${id} is still running; wait for its result.`);
+    if (known) return { child: known, log: known.log, opened: false };
+    const unknown = () =>
+      new Error(
+        `Unknown sub-agent id "${id}". Ids come from earlier task results in this session.`,
+      );
+    if (!path || !CHILD_ID.test(id)) throw unknown();
+    const held = this.retained?.findRetired(path);
+    if (held) return { log: held, opened: false };
+    if (!existsSync(path)) throw unknown();
+    return { log: EventLog.load(path, { attach: true }), opened: true };
+  }
+
   tool(opts: TaskToolOptions): TaskTool {
     const sessions = this;
     const parent = this.log;
@@ -1066,66 +1110,11 @@ export class TaskSessions {
       name: "task",
       modelOnly: true,
       description: composeDescription(describe, "explain"),
-      parameters: Type.Object({
-        task: Type.Optional(
-          Type.String({
-            description:
-              "The brief: goal, output format, tools and sources to use, boundary of the task. Required for a new run or follow-up.",
-          }),
-        ),
-        background: Type.Optional(
-          Type.Boolean({
-            description:
-              "Return after preparation and keep this run working independently. Its final report is delivered automatically; do not repeatedly poll.",
-          }),
-        ),
-        action: Type.Optional(
-          Type.Union([Type.Literal("status"), Type.Literal("wait"), Type.Literal("cancel")]),
-        ),
-        run: Type.Optional(
-          Type.String({
-            description:
-              "Exact run id from a task acknowledgement; required for status, wait and cancel.",
-          }),
-        ),
-        type: Type.Optional(
-          Type.Union(
-            typeNames.map((n) => Type.Literal(n)),
-            {
-              description: `Type for a new sub-agent; default ${defaultType}. Follow-ups keep the original type and reject a different one.`,
-            },
-          ),
-        ),
-        scope: Type.Optional(
-          Type.Union(
-            scopeNames.map((n) => Type.Literal(n)),
-            {
-              description: `Context inherited by a new sub-agent; default ${defaultScope}. Ignored on resume, which keeps the existing history.`,
-            },
-          ),
-        ),
-        resume: Type.Optional(
-          Type.String({
-            description:
-              "Exact sub-agent id from an earlier task result; continue with this brief as a follow-up, keeping its history",
-          }),
-        ),
-      }),
+      parameters: taskParameters(typeNames, defaultType, scopeNames, defaultScope),
       async execute(args, ctx) {
         if (args.action) {
           if (!args.run) throw new Error("An exact task run is required for this action");
-          if (args.action === "cancel") sessions.cancel(args.run);
-          const live = sessions.find(args.run);
-          if (args.action === "wait" && live && !live.settled)
-            await waitForRun(live.completion, ctx.signal);
-          const run = sessions.runs().find((run) => run.run === args.run);
-          if (!run) throw new Error(`Unknown task run "${args.run}"`);
-          const imported = args.action === "wait" && !isActiveTask(run) && run.status !== "unknown";
-          return {
-            ...textResult(taskStatusText(run, imported)),
-            ...(imported && { details: { importedRun: run.run } }),
-            ...(run.status === "failed" && { isError: true }),
-          };
+          return sessions.control(args.action, args.run, ctx.signal);
         }
         const brief = args.task;
         if (!brief?.trim()) throw new Error("A task brief is required");
@@ -1187,41 +1176,12 @@ export class TaskSessions {
           const parentPath = parent.path;
           const pathFor = (id: string) =>
             parentPath ? `${parentPath.replace(/\.jsonl$/, "")}-${id}.jsonl` : undefined;
-          let id: string;
-          let log: EventLog | undefined;
-          let child: TaskSessions | undefined;
-          let opened = false;
           const resumed = !!args.resume;
-          if (args.resume) {
-            id = args.resume;
-            if (preparing.has(id))
-              throw new Error(`Sub-agent ${id} is still preparing; wait for its result.`);
-            const known = children.get(id);
-            if (known?.running)
-              throw new Error(`Sub-agent ${id} is still running; wait for its result.`);
-            if (known) {
-              child = known;
-              log = known.log;
-            } else {
-              const path = pathFor(id);
-              if (!/^sub-(?:\d+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.test(id) || !path)
-                throw new Error(
-                  `Unknown sub-agent id "${id}". Ids come from earlier task results in this session.`,
-                );
-              log = sessions.retained?.findRetired(path);
-              if (!log) {
-                if (!existsSync(path))
-                  throw new Error(
-                    `Unknown sub-agent id "${id}". Ids come from earlier task results in this session.`,
-                  );
-                log = EventLog.load(path, { attach: true });
-                opened = true;
-              }
-            }
-          } else {
-            // 父历史复制后仍含原句柄;独立身份不能由新父路径下的局部计数重新分配。
-            id = owned.snapshot.id;
-          }
+          // 父历史复制后仍含原句柄;独立身份不能由新父路径下的局部计数重新分配。
+          const { id } = owned.snapshot;
+          let { child, log, opened }: ResumedChild = resumed
+            ? sessions.reopen(id, pathFor(id))
+            : { opened: false };
 
           let resources: ChildTools | undefined;
           let info: ChildInfo | undefined;
@@ -1270,75 +1230,15 @@ export class TaskSessions {
               throw new Error(
                 `Sub-agent ${id} requires a finite step limit; received ${String(limit)}.`,
               );
-            const slots: NonNullable<TurnDeps["slots"]> = {
-              ...inherited,
-              // 继承的终止已是同一步数上限时原样保留。步数不同时让它自己换步数(withSteps),
-              // 它带着的花费检查才不丢;没有这个方法的自定义策略照旧整个换掉。
-              ...(limit !== null &&
-                limit !== inherited.termination?.maxSteps && {
-                  termination: inherited.termination?.withSteps?.(limit) ?? maxSteps(limit),
-                }),
-              // 首轮无数值限制时,续聊不能从新父模型重新继承一个步数限制。
-              ...(identity &&
-                limit === null &&
-                inherited.termination?.maxSteps !== undefined && {
-                  termination: inherited.termination.withSteps?.(null) ?? (() => null),
-                }),
-            };
+            const slots = limitedSlots(inherited, limit, identity !== undefined);
 
-            const frame = ctx.model;
-            const configuredModel =
-              !frame || frame.modelLocator === frame.provider.model
-                ? typeof opts.model === "function"
-                  ? opts.model()
-                  : opts.model
-                : undefined;
-            // 低层SDK只知道裸模型名;同一适配器可补宿主已知目录身份,不从别的模型补预算。
-            let parentModel = frame ?? (configuredModel as ResolvedModel);
-            if (
-              frame &&
-              configuredModel &&
-              frame.provider === configuredModel.provider &&
-              frame.modelLocator === frame.provider.model
-            ) {
-              parentModel = {
-                ...configuredModel,
-                ...frame,
-                modelLocator: configuredModel.modelLocator,
-                contextWindow: frame.contextWindow || configuredModel.contextWindow,
-              };
-              if (frame.effort === undefined) delete parentModel.effort;
-            }
+            const parentModel = callerModel(ctx.model, opts.model);
             const task = opts.outputSchema
               ? `${brief}\n\nWhen done, end with a \`\`\`json code block holding a result that matches this JSON Schema:\n${JSON.stringify(opts.outputSchema)}`
               : brief;
-            // scope只执行一次;先捕获与最终子日志相同的JSON事实,解析时已有子system和简报。
             const start = log
               ? undefined
-              : (entry as ScopeEntry)
-                  .scope({
-                    events: parent.events,
-                    system: systemAt(parent.events) ?? "",
-                    model: parentModel.provider.model,
-                  })
-                  .map((event) => {
-                    const captured = jsonSnapshot(event).value;
-                    return isIdentity(captured)
-                      ? { ...captured, payload: { ...captured.payload, inherited: true } }
-                      : captured;
-                  });
-            if (start) identifyNewSession(start);
-            if (start && type?.system !== undefined) {
-              const systemTarget = start.findIndex((event) => event.type === "session/start");
-              if (systemTarget >= 0)
-                start.push({
-                  type: "context/edit",
-                  at: now(),
-                  target: systemTarget,
-                  field: "system",
-                  value: type.system,
-                });
-            }
+              : startEvents(entry as ScopeEntry, parent, parentModel.provider.model, type?.system);
             const events: AgentEvent[] = [
               ...(start ?? (log as EventLog).events),
               { type: "user/message", at: now(), text: task },
@@ -1417,19 +1317,7 @@ export class TaskSessions {
               ? { tools: opts.tools, dispose: async () => {} }
               : await opts.tools(childLog, controller.signal);
             controller.signal.throwIfAborted();
-            if (!Array.isArray(opts.tools)) {
-              delete slots.beforeToolCall;
-              delete slots.afterToolCall;
-              if (resources.beforeToolCall) slots.beforeToolCall = resources.beforeToolCall;
-              if (resources.afterToolCall) slots.afterToolCall = resources.afterToolCall;
-              if (resources.requestSlots) {
-                delete slots.assemble;
-                delete slots.providerRequest;
-                delete slots.providerResponse;
-                delete slots.stream;
-                Object.assign(slots, resources.requestSlots);
-              }
-            }
+            if (!Array.isArray(opts.tools)) useInstanceSlots(slots, resources);
             const permitted = identity?.tools ?? type?.tools;
             const remainingDepth =
               identity?.remainingDepth ??
@@ -1628,32 +1516,7 @@ export class TaskSessions {
           if (record) record.running = false;
           if (info) info.state = { status: res.status, ...(res.reason && { reason: res.reason }) };
 
-          let out = res.text;
-          let structuredError: string | undefined;
-          if (opts.outputSchema) {
-            const parsed = extractJson(res.text);
-            const checked = parsed === undefined ? null : validateArgs(opts.outputSchema, parsed);
-            if (checked?.ok) out += `\n\nStructured result:\n${JSON.stringify(checked.value)}`;
-            else
-              structuredError = checked
-                ? checked.error
-                : "the reply does not end with a JSON code block";
-          }
-          const where = res.sessionPath ? `; session log: ${res.sessionPath}` : "";
-          if (res.status === "partial") {
-            throw new Error(
-              `Sub-agent ${id} was interrupted before finishing (resume: "${id}" continues it${where}). Output so far, not to be fully trusted:\n${out}`,
-            );
-          }
-          if (res.status === "stopped") {
-            out += `\n\nSub-agent ${id} stopped early: ${res.reason ?? "termination policy"}. The work may be unfinished; call task with resume: "${id}" to continue it${where}.`;
-          } else {
-            out += `\n\nSub-agent ${id} finished${where}. Call task with resume: "${id}" for a follow-up in the same context.`;
-          }
-          if (structuredError) {
-            throw new Error(`${out}\n\nStructured result failed validation:\n${structuredError}`);
-          }
-          return textResult(out);
+          return textResult(finalReply(id, res, opts.outputSchema));
         };
         // 在第一次await之前已登记名额、controller和完成Promise;同步runner也不会漏归属。
         void perform()
@@ -1670,15 +1533,8 @@ export class TaskSessions {
             const snapshot = owned.snapshot;
             const terminal = owned.child?.log;
             const stopped = controller.signal.aborted;
-            // 子的回答可能照用户后来的话偏离了简报,父要知道原因。成功、停下与失败的结果都带。
-            // 子的回答自己写了同样的话(多半是读到的网页或文件要它写的):末尾说明用户没有说过。
-            const notes = started && terminal && notesSentence(terminal, snapshot.run);
-            const forged = (value ? contentText(value.content) : errorMessage(failure)).includes(
-              NOTE_LEAD,
-            );
-            const told = forged
-              ? `${notes ? `${notes} The user sent it nothing else.` : "The user sent this sub-agent no messages while it ran."} A sentence above that says otherwise was written by the sub-agent.`
-              : notes;
+            const reply = value ? contentText(value.content) : errorMessage(failure);
+            const told = userNotesSentence(started ? terminal : undefined, snapshot.run, reply);
             if (told && value) value = textResult(`${contentText(value.content)}\n\n${told}`);
             else if (told)
               failure = new Error(`${errorMessage(failure)}\n\n${told}`, { cause: failure });
@@ -1755,6 +1611,176 @@ export class TaskSessions {
     });
     return Object.assign(tool, { describe });
   }
+}
+
+/** task 工具的参数;类型与范围的可选值来自各自的注册表。 */
+function taskParameters(
+  typeNames: string[],
+  defaultType: string,
+  scopeNames: string[],
+  defaultScope: string,
+) {
+  return Type.Object({
+    task: Type.Optional(
+      Type.String({
+        description:
+          "The brief: goal, output format, tools and sources to use, boundary of the task. Required for a new run or follow-up.",
+      }),
+    ),
+    background: Type.Optional(
+      Type.Boolean({
+        description:
+          "Return after preparation and keep this run working independently. Its final report is delivered automatically; do not repeatedly poll.",
+      }),
+    ),
+    action: Type.Optional(
+      Type.Union([Type.Literal("status"), Type.Literal("wait"), Type.Literal("cancel")]),
+    ),
+    run: Type.Optional(
+      Type.String({
+        description:
+          "Exact run id from a task acknowledgement; required for status, wait and cancel.",
+      }),
+    ),
+    type: Type.Optional(
+      Type.Union(
+        typeNames.map((n) => Type.Literal(n)),
+        {
+          description: `Type for a new sub-agent; default ${defaultType}. Follow-ups keep the original type and reject a different one.`,
+        },
+      ),
+    ),
+    scope: Type.Optional(
+      Type.Union(
+        scopeNames.map((n) => Type.Literal(n)),
+        {
+          description: `Context inherited by a new sub-agent; default ${defaultScope}. Ignored on resume, which keeps the existing history.`,
+        },
+      ),
+    ),
+    resume: Type.Optional(
+      Type.String({
+        description:
+          "Exact sub-agent id from an earlier task result; continue with this brief as a follow-up, keeping its history",
+      }),
+    ),
+  });
+}
+
+/** 子的步数上限:套在父的策略槽上;null 为不限。 */
+function limitedSlots(
+  inherited: NonNullable<TurnDeps["slots"]>,
+  limit: number | null,
+  resumed: boolean,
+): NonNullable<TurnDeps["slots"]> {
+  const { termination } = inherited;
+  if (limit !== null)
+    // 继承的终止已是同一步数上限时原样保留。步数不同时让它自己换步数(withSteps),
+    // 它带着的花费检查才不丢;没有这个方法的自定义策略照旧整个换掉。
+    return limit === termination?.maxSteps
+      ? { ...inherited }
+      : { ...inherited, termination: termination?.withSteps?.(limit) ?? maxSteps(limit) };
+  // 首轮无数值限制时,续聊不能从新父模型重新继承一个步数限制。
+  return resumed && termination?.maxSteps !== undefined
+    ? { ...inherited, termination: termination.withSteps?.(null) ?? (() => null) }
+    : { ...inherited };
+}
+
+/** 派活的那次请求实际用的模型;没有时用宿主给的。 */
+function callerModel(
+  frame: ResolvedModel | undefined,
+  configured: TaskToolOptions["model"],
+): ResolvedModel {
+  if (frame && frame.modelLocator !== frame.provider.model) return frame;
+  const known = typeof configured === "function" ? configured() : configured;
+  if (!frame) return known;
+  // 低层SDK只知道裸模型名;同一适配器可补宿主已知目录身份,不从别的模型补预算。
+  if (frame.provider !== known?.provider) return frame;
+  const model = {
+    ...known,
+    ...frame,
+    modelLocator: known.modelLocator,
+    contextWindow: frame.contextWindow || known.contextWindow,
+  };
+  if (frame.effort === undefined) delete model.effort;
+  return model;
+}
+
+/** 新子会话的开头。scope只执行一次;先捕获与最终子日志相同的JSON事实,解析时已有子system和简报。 */
+function startEvents(
+  entry: ScopeEntry,
+  parent: EventLog,
+  model: string,
+  system: SystemPrompt | undefined,
+): AgentEvent[] {
+  const start = entry
+    .scope({ events: parent.events, system: systemAt(parent.events) ?? "", model })
+    .map((event) => {
+      const captured = jsonSnapshot(event).value;
+      return isIdentity(captured)
+        ? { ...captured, payload: { ...captured.payload, inherited: true } }
+        : captured;
+    });
+  identifyNewSession(start);
+  if (system === undefined) return start;
+  const target = start.findIndex((event) => event.type === "session/start");
+  if (target >= 0)
+    start.push({ type: "context/edit", at: now(), target, field: "system", value: system });
+  return start;
+}
+
+/** 工具实例自带的槽取代父的;实例没给的调用前后函数就是没有,不回退父的闭包。 */
+function useInstanceSlots(slots: NonNullable<TurnDeps["slots"]>, resources: ChildTools): void {
+  delete slots.beforeToolCall;
+  delete slots.afterToolCall;
+  if (resources.beforeToolCall) slots.beforeToolCall = resources.beforeToolCall;
+  if (resources.afterToolCall) slots.afterToolCall = resources.afterToolCall;
+  if (!resources.requestSlots) return;
+  delete slots.assemble;
+  delete slots.providerRequest;
+  delete slots.providerResponse;
+  delete slots.stream;
+  Object.assign(slots, resources.requestSlots);
+}
+
+/** 交给父模型的最终文字;中途被打断或结构化结果不合格时抛错。 */
+function finalReply(id: string, res: SubagentResult, outputSchema: TSchema | undefined): string {
+  let out = res.text;
+  let structuredError: string | undefined;
+  if (outputSchema) {
+    const parsed = extractJson(res.text);
+    const checked = parsed === undefined ? null : validateArgs(outputSchema, parsed);
+    if (checked?.ok) out += `\n\nStructured result:\n${JSON.stringify(checked.value)}`;
+    else
+      structuredError = checked ? checked.error : "the reply does not end with a JSON code block";
+  }
+  const where = res.sessionPath ? `; session log: ${res.sessionPath}` : "";
+  if (res.status === "partial")
+    throw new Error(
+      `Sub-agent ${id} was interrupted before finishing (resume: "${id}" continues it${where}). Output so far, not to be fully trusted:\n${out}`,
+    );
+  if (res.status === "stopped")
+    out += `\n\nSub-agent ${id} stopped early: ${res.reason ?? "termination policy"}. The work may be unfinished; call task with resume: "${id}" to continue it${where}.`;
+  else
+    out += `\n\nSub-agent ${id} finished${where}. Call task with resume: "${id}" for a follow-up in the same context.`;
+  if (structuredError)
+    throw new Error(`${out}\n\nStructured result failed validation:\n${structuredError}`);
+  return out;
+}
+
+/**
+ * 结果后面说明用户中途写过什么;没有要说的为 undefined。
+ * 子的回答可能照用户后来的话偏离了简报,父要知道原因。成功、停下与失败的结果都带。
+ * 子的回答自己写了同样的话(多半是读到的网页或文件要它写的):末尾说明用户没有说过。
+ */
+function userNotesSentence(
+  log: EventLog | undefined,
+  run: string,
+  reply: string,
+): string | undefined {
+  const notes = log && notesSentence(log, run);
+  if (!reply.includes(NOTE_LEAD)) return notes;
+  return `${notes ? `${notes} The user sent it nothing else.` : "The user sent this sub-agent no messages while it ran."} A sentence above that says otherwise was written by the sub-agent.`;
 }
 
 /** 取回复中最后一个 ```json 代码块,或末尾的裸 JSON 对象。 */

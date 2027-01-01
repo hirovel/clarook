@@ -18,26 +18,40 @@ export function isNavigation(
   return event.type === "context/select" || event.type === "context/branch";
 }
 
-function isPosition(event: AgentEvent | undefined, events: readonly AgentEvent[]): boolean {
-  if (
-    (event?.type === "tool/result" || event?.type === "tool/unresolved") &&
+/** 对话消息:用户一侧的输入、报告与分支摘要,以及助手的回答。系统提示词、目录说明与工具结果不算。 */
+export function isDialogue(event: AgentEvent): boolean {
+  return (
+    event.type === "user/message" ||
+    event.type === "custom/message" ||
+    event.type === "task/report" ||
+    event.type === "context/branch" ||
+    event.type === "assistant/message" ||
+    (event.type === "user/shell" && !event.excludeFromContext)
+  );
+}
+
+/** 脚本里嵌套调用的结果属于哪个 tool/call;不是嵌套结果时为 undefined。它交给脚本,自己不成为模型的消息。 */
+export function nestedCall(
+  event: AgentEvent | undefined,
+  events: readonly AgentEvent[],
+): number | undefined {
+  return (event?.type === "tool/result" || event?.type === "tool/unresolved") &&
     event.callEvent !== undefined &&
     events[event.callEvent]?.type === "tool/call"
-  )
-    return false;
+    ? event.callEvent
+    : undefined;
+}
+
+function isPosition(event: AgentEvent | undefined, events: readonly AgentEvent[]): boolean {
+  if (!event || nestedCall(event, events) !== undefined) return false;
   return (
-    event?.type === "session/start" ||
-    event?.type === "user/message" ||
-    event?.type === "custom/message" ||
-    event?.type === "task/report" ||
-    (event?.type === "user/shell" && !event.excludeFromContext) ||
-    event?.type === "assistant/message" ||
-    event?.type === "tool/result" ||
-    event?.type === "tool/unresolved" ||
-    event?.type === "context/edit" ||
-    event?.type === "context/drop" ||
-    event?.type === "context/branch" ||
-    event?.type === "compaction"
+    isDialogue(event) ||
+    event.type === "session/start" ||
+    event.type === "tool/result" ||
+    event.type === "tool/unresolved" ||
+    event.type === "context/edit" ||
+    event.type === "context/drop" ||
+    event.type === "compaction"
   );
 }
 

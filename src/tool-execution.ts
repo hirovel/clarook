@@ -1,5 +1,6 @@
 // 工具执行的准备、审批、调度和原始输出归同一个 module,循环只交付调用及其固定身份。
 import { randomUUID } from "node:crypto";
+import { HOOK_CANCELLED, waitForHook } from "./cancellable.js";
 import { scriptCallHint } from "./codemode.js";
 import { type AgentEvent, now, type ToolCall } from "./events.js";
 import { recordEvent, toolOutput } from "./exchange.js";
@@ -50,37 +51,15 @@ export type AfterToolCall = (
   // biome-ignore lint/suspicious/noConfusingVoidType: 异步观察函数也可不返回替换值。
 ) => void | ToolResultPatch | Promise<void | ToolResultPatch>;
 
-const WAIT_INTERRUPTED = Symbol("local wait interrupted");
-
-/** 只结束本地等待;两路消费迟到结果,不强制终止扩展代码。 */
-function waitForSignal<T>(
+/** 与 waitForHook 相同,但已经打断时不再调用扩展代码。 */
+const waitForSignal = <T>(
   invoke: () => T | Promise<T>,
   signal: AbortSignal,
-): Promise<T | typeof WAIT_INTERRUPTED> {
-  return new Promise((resolve, reject) => {
-    if (signal.aborted) {
-      resolve(WAIT_INTERRUPTED);
-      return;
-    }
-    const onAbort = () => {
-      signal.removeEventListener("abort", onAbort);
-      resolve(WAIT_INTERRUPTED);
-    };
-    signal.addEventListener("abort", onAbort, { once: true });
-    Promise.resolve()
-      .then(() => (signal.aborted ? WAIT_INTERRUPTED : invoke()))
-      .then(
-        (value) => {
-          signal.removeEventListener("abort", onAbort);
-          resolve(value);
-        },
-        (error) => {
-          signal.removeEventListener("abort", onAbort);
-          reject(error);
-        },
-      );
-  });
-}
+): Promise<T | typeof HOOK_CANCELLED> =>
+  waitForHook<T | typeof HOOK_CANCELLED>(
+    () => (signal.aborted ? HOOK_CANCELLED : invoke()),
+    signal,
+  );
 
 const INTERRUPTED_NOTICE = "Interrupted by the user; not executed.";
 const STORAGE_NOTICE = "Not executed: recording buffer filled while saving was unavailable.";
@@ -211,28 +190,9 @@ async function runOne(
       delete frame.running;
     });
     frame.running = settled;
-    const returned = frame.parent
-      ? await new Promise<ToolResult>((resolve, reject) => {
-          const abort = () =>
-            reject(
-              new ToolOutcomeUnknownError(
-                "Local waiting was interrupted before the tool returned.",
-              ),
-            );
-          if (signal.aborted) abort();
-          else signal.addEventListener("abort", abort, { once: true });
-          void settled.then(
-            (value) => {
-              signal.removeEventListener("abort", abort);
-              resolve(value);
-            },
-            (error) => {
-              signal.removeEventListener("abort", abort);
-              reject(error);
-            },
-          );
-        })
-      : await settled;
+    const returned = frame.parent ? await waitForHook(() => settled, signal) : await settled;
+    if (returned === HOOK_CANCELLED)
+      throw new ToolOutcomeUnknownError("Local waiting was interrupted before the tool returned.");
     frame.active = false;
     accepting = false;
     await Promise.allSettled([...frame.pending]);
@@ -341,9 +301,9 @@ class ToolScheduler {
   private holders = new Map<ExecutionFrame, boolean>();
   private waiting: (() => void)[] = [];
 
-  prepare<T>(action: () => Promise<T>, signal?: AbortSignal): Promise<T | typeof WAIT_INTERRUPTED> {
-    const result = this.preparation.then<T | typeof WAIT_INTERRUPTED>(() =>
-      signal?.aborted ? WAIT_INTERRUPTED : action(),
+  prepare<T>(action: () => Promise<T>, signal?: AbortSignal): Promise<T | typeof HOOK_CANCELLED> {
+    const result = this.preparation.then<T | typeof HOOK_CANCELLED>(() =>
+      signal?.aborted ? HOOK_CANCELLED : action(),
     );
     this.preparation = result.catch(() => {});
     return signal ? waitForSignal(() => result, signal) : result;
@@ -435,7 +395,7 @@ async function executeGroup(
           before({ call, args, ...(ctx.origin && { origin: ctx.origin }) }, signal);
         // 顶层与嵌套调用都用可打断的等待:钩子不返回时,中止照样让这一轮结束。
         const replacement = await waitForSignal(observe, signal);
-        if (replacement === WAIT_INTERRUPTED || signal.aborted)
+        if (replacement === HOOK_CANCELLED || signal.aborted)
           return { call, immediate: interruptedNotice(signal) };
         if (replacement !== undefined) {
           checked = prepareArgs(tool.parameters, replacement.args, tool.prepareArguments);
@@ -467,7 +427,7 @@ async function executeGroup(
     let reason: string | undefined;
     try {
       const verdict: unknown = await waitForSignal(approve, signal);
-      if (verdict === WAIT_INTERRUPTED || signal.aborted)
+      if (verdict === HOOK_CANCELLED || signal.aborted)
         return { call, immediate: interruptedNotice(signal) };
       const shaped = typeof verdict === "object" && verdict !== null;
       allowed = verdict === true || (shaped && (verdict as { allowed?: unknown }).allowed === true);
@@ -634,7 +594,7 @@ async function executeGroup(
               ),
             signal,
           );
-          if (patch !== WAIT_INTERRUPTED && patch !== undefined) {
+          if (patch !== HOOK_CANCELLED && patch !== undefined) {
             if (!patch || typeof patch !== "object" || Array.isArray(patch))
               throw new TypeError("afterToolCall must return a result patch or undefined.");
             const { content, isError, structuredContent } = jsonSnapshot(patch).value;
@@ -720,9 +680,7 @@ async function executeGroup(
     }
     const preparation = await scheduler.prepare(() => prepare(call), parent ? signal : undefined);
     const p: Prepared =
-      preparation === WAIT_INTERRUPTED
-        ? { call, immediate: interruptedNotice(signal) }
-        : preparation;
+      preparation === HOOK_CANCELLED ? { call, immediate: interruptedNotice(signal) } : preparation;
     if ("immediate" in p) {
       await flush();
       const result = { ...textResult(p.immediate), isError: true };

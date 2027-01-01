@@ -11,6 +11,7 @@ import {
   type CacheWarmingMode,
   type CacheWarmingStatus,
 } from "./cache-warming.js";
+import { waitForHook } from "./cancellable.js";
 import { estimateInput, rewritesPrefix } from "./context.js";
 import { type ContextAccess, changeContext } from "./context-edit.js";
 import type { Price } from "./cost.js";
@@ -36,7 +37,6 @@ import {
   type TerminalTurnFailure,
   type TurnDeps,
   type TurnOutcome,
-  waitForHook,
 } from "./loop.js";
 import type { Message } from "./messages.js";
 import { compactionState } from "./messages.js";

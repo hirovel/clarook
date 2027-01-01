@@ -1,6 +1,6 @@
 import { eventIndex } from "./event-index.js";
 import { type AgentEvent, isConversationRequest, type ToolCall } from "./events.js";
-import { history } from "./history.js";
+import { history, isDialogue, nestedCall } from "./history.js";
 import type { ImageInput } from "./images.js";
 import { freezeJson } from "./json-snapshot.js";
 import type { NativeWindow, PreparedInput } from "./provider.js";
@@ -84,7 +84,7 @@ export function withoutImages(messages: readonly Message[]): Message[] {
   });
 }
 
-type EditValues = {
+export type EditValues = {
   system: SystemPrompt;
   text: string;
   reasoning: string;
@@ -385,18 +385,20 @@ export function omittedEvents(events: readonly AgentEvent[], upTo = events.lengt
   return omitted;
 }
 
-function baseComposition(events: readonly AgentEvent[], upTo: number, branch = false): Composition {
-  const { route, c, ed, summaryEvent, summaryDirectory } = projectionScope(events, upTo, branch);
-  const messages: Message[] = [];
-  const provenance: Provenance[] = [];
+/** 补记过未知结果、至今没有真实结果的调用,按发起它们的回答归组。多数会话一条也没有,不必逐条配对。 */
+function recoveredCalls(
+  events: readonly AgentEvent[],
+  upTo: number,
+  route: ReturnType<typeof history>,
+  dropped: ReadonlySet<number>,
+): Map<number, ReturnType<typeof unresolvedCalls>> {
   const recovered = new Map<number, ReturnType<typeof unresolvedCalls>>();
-  // 只有补记过未知结果的会话才需要逐条配对;多数会话一条也没有。
-  const unresolved = route.only("tool/unresolved").length > 0;
-  for (const item of unresolved ? unresolvedCalls(events, upTo, route) : []) {
+  if (!route.only("tool/unresolved").length) return recovered;
+  for (const item of unresolvedCalls(events, upTo, route)) {
     if (
       !item.recovery ||
       item.result ||
-      ed.dropped.has(item.recovery.event) ||
+      dropped.has(item.recovery.event) ||
       events[item.event]?.type === "tool/call"
     )
       continue;
@@ -404,6 +406,97 @@ function baseComposition(events: readonly AgentEvent[], upTo: number, branch = f
     list.push(item);
     recovered.set(item.event, list);
   }
+  return recovered;
+}
+
+/** 用户一侧的一条消息;content 只在没有缓存时才算。 */
+function userMessage(
+  e: Extract<
+    AgentEvent,
+    { type: "user/shell" | "user/message" | "task/report" | "custom/message" }
+  >,
+  edit: Partial<EditValues> | undefined,
+  content: () => string,
+): Message {
+  const edited = edit?.content !== undefined;
+  const hit = edited ? undefined : verbatim.get(e);
+  if (hit) return hit;
+  const m: Message = {
+    role: "user",
+    content: content(),
+    ...(edited && { edited: true }),
+    ...("images" in e && e.images?.length && { images: e.images }),
+  };
+  return edited ? m : remember(e, m);
+}
+
+function assistantMessage(
+  events: readonly AgentEvent[],
+  e: Extract<AgentEvent, { type: "assistant/message" }>,
+  edit: Partial<EditValues> | undefined,
+): Extract<Message, { role: "assistant" }> {
+  const edited = edit?.text !== undefined || edit?.reasoning !== undefined;
+  const hit = edited ? undefined : verbatim.get(e);
+  if (hit?.role === "assistant") return hit;
+  const reasoning = edit?.reasoning ?? e.reasoning;
+  const request = e.request === undefined ? undefined : events[e.request];
+  const m: Extract<Message, { role: "assistant" }> = {
+    role: "assistant",
+    content: edit?.text ?? e.text,
+    toolCalls: e.toolCalls,
+    ...(reasoning && { reasoning }),
+    ...(e.reasoningKind && { reasoningKind: e.reasoningKind }),
+    ...(request?.type === "request" && {
+      model: request.model,
+      ...(request.provider && { provider: request.provider }),
+    }),
+    // 改过的消息不带回传物:签名或密文与改后的内容不再对应,发回去只会被拒。
+    ...(!edited && e.opaque !== undefined && { opaque: e.opaque }),
+    ...(edited && { edited: true }),
+  };
+  if (!edited) remember(e, m);
+  return m;
+}
+
+function resultMessage(
+  e: Extract<AgentEvent, { type: "tool/result" }>,
+  edit: Partial<EditValues> | undefined,
+  cleared: boolean,
+): Message {
+  // 被清除换成占位文本,同样是改了前缀。
+  const changed = cleared || edit?.content !== undefined || Boolean(edit?.blocks?.size);
+  const hit = changed ? undefined : verbatim.get(e);
+  if (hit) return hit;
+  let content = contentBlocks(edit?.content ?? e.content);
+  if (cleared)
+    // 清理只替换正文,不能把可能已产生副作用的未知结果变成普通错误。
+    content = contentBlocks(
+      e.outcome === "unknown"
+        ? `${CLEARED_PLACEHOLDER}\nExecution outcome unknown: the tool may have produced side effects or may still be running. No automatic retry was performed. Check the actual state before deciding whether to retry or continue, using the existing tool permissions.`
+        : CLEARED_PLACEHOLDER,
+    );
+  else if (edit?.content === undefined && edit?.blocks?.size)
+    content = content.map((block, position) =>
+      block.type === "text" && edit.blocks?.has(position)
+        ? { ...block, text: edit.blocks.get(position) as string }
+        : block,
+    );
+  const m: Message = {
+    role: "tool",
+    callId: e.callId,
+    name: e.name,
+    content,
+    isError: e.isError,
+    ...(changed && { edited: true }),
+  };
+  return changed ? m : remember(e, m);
+}
+
+function baseComposition(events: readonly AgentEvent[], upTo: number, branch = false): Composition {
+  const { route, c, ed, summaryEvent, summaryDirectory } = projectionScope(events, upTo, branch);
+  const messages: Message[] = [];
+  const provenance: Provenance[] = [];
+  const recovered = recoveredCalls(events, upTo, route, ed.dropped);
   let unknown: ReturnType<typeof unresolvedCalls> = [];
   const flushUnknown = () => {
     for (const item of unknown) {
@@ -485,56 +578,28 @@ function baseComposition(events: readonly AgentEvent[], upTo: number, branch = f
       case "user/shell":
         if (e.excludeFromContext) break;
         push(
-          edit?.content !== undefined
-            ? { role: "user", content: edit.content, edited: true }
-            : (verbatim.get(e) ?? remember(e, { role: "user", content: userShellText(e) })),
+          userMessage(e, edit, () => edit?.content ?? userShellText(e)),
           i,
           ["user-shell", ...editedStages],
         );
         break;
       case "user/message":
         push(
-          edit?.content !== undefined
-            ? {
-                role: "user",
-                content: edit.content,
-                edited: true,
-                ...(e.images?.length && { images: e.images }),
-              }
-            : (verbatim.get(e) ??
-                remember(e, {
-                  role: "user",
-                  content: e.text,
-                  ...(e.images?.length && { images: e.images }),
-                })),
+          userMessage(e, edit, () => edit?.content ?? e.text),
           i,
           editedStages,
         );
         break;
       case "task/report":
         push(
-          edit?.content !== undefined
-            ? { role: "user", content: taskReportText(e, edit.content), edited: true }
-            : (verbatim.get(e) ?? remember(e, { role: "user", content: taskReportText(e) })),
+          userMessage(e, edit, () => taskReportText(e, edit?.content)),
           i,
           ["background-task", ...editedStages],
         );
         break;
       case "custom/message":
         push(
-          edit?.content !== undefined
-            ? {
-                role: "user",
-                content: customMessageText(e, edit.content),
-                edited: true,
-                ...(e.images?.length && { images: e.images }),
-              }
-            : (verbatim.get(e) ??
-                remember(e, {
-                  role: "user",
-                  content: customMessageText(e),
-                  ...(e.images?.length && { images: e.images }),
-                })),
+          userMessage(e, edit, () => customMessageText(e, edit?.content)),
           i,
           ["extension-message", ...editedStages],
         );
@@ -551,69 +616,22 @@ function baseComposition(events: readonly AgentEvent[], upTo: number, branch = f
         );
         break;
       case "assistant/message": {
-        const edited = edit?.text !== undefined || edit?.reasoning !== undefined;
-        const hit = edited ? undefined : verbatim.get(e);
-        const reasoning = edit?.reasoning ?? e.reasoning;
-        const request = e.request === undefined ? undefined : events[e.request];
-        const m: Message = hit ?? {
-          role: "assistant",
-          content: edit?.text ?? e.text,
-          toolCalls: e.toolCalls,
-          ...(reasoning && { reasoning }),
-          ...(e.reasoningKind && { reasoningKind: e.reasoningKind }),
-          ...(request?.type === "request" && {
-            model: request.model,
-            ...(request.provider && { provider: request.provider }),
-          }),
-          // 改过的消息不带回传物:签名或密文与改后的内容不再对应,发回去只会被拒。
-          ...(!edited && e.opaque !== undefined && { opaque: e.opaque }),
-          ...(edited && { edited: true }),
-        };
-        if (!edited && !hit) remember(e, m);
+        const m = assistantMessage(events, e, edit);
         push(m, i, [
           ...editedStages,
-          ...(edited && e.opaque !== undefined ? ["opaque-dropped"] : []),
+          ...(m.edited && e.opaque !== undefined ? ["opaque-dropped"] : []),
         ]);
         unknown = recovered.get(i) ?? [];
         break;
       }
       case "tool/result": {
-        const directOwner = route.callOwner(i);
-        if (directOwner !== undefined && events[directOwner]?.type === "tool/call") break;
+        const owner = route.callOwner(i);
+        if (owner !== undefined && events[owner]?.type === "tool/call") break;
         // 无显式引用的旧结果只沿本路线找owner;只有明确因果可能指向路线外。
-        if (e.callEvent !== undefined || e.executionEvent !== undefined) {
-          const owner = route.callOwner(i);
-          if (owner !== undefined && !route.has(owner)) break;
-        }
-        // 被清除换成占位文本,同样是改了前缀。
+        const explicit = e.callEvent !== undefined || e.executionEvent !== undefined;
+        if (explicit && owner !== undefined && !route.has(owner)) break;
         const cleared = c.cleared.has(i);
-        const changed = cleared || edit?.content !== undefined || Boolean(edit?.blocks?.size);
-        const hit = changed ? undefined : verbatim.get(e);
-        // 清理只替换正文,不能把可能已产生副作用的未知结果变成普通错误。
-        const clearedContent =
-          cleared && e.outcome === "unknown"
-            ? `${CLEARED_PLACEHOLDER}\nExecution outcome unknown: the tool may have produced side effects or may still be running. No automatic retry was performed. Check the actual state before deciding whether to retry or continue, using the existing tool permissions.`
-            : CLEARED_PLACEHOLDER;
-        const m: Message = hit ?? {
-          role: "tool",
-          callId: e.callId,
-          name: e.name,
-          content: cleared
-            ? contentBlocks(clearedContent)
-            : edit?.content !== undefined
-              ? contentBlocks(edit.content)
-              : !edit?.blocks?.size
-                ? contentBlocks(e.content)
-                : contentBlocks(e.content).map((block, position) =>
-                    block.type === "text" && edit?.blocks?.has(position)
-                      ? { ...block, text: edit.blocks.get(position) as string }
-                      : block,
-                  ),
-          isError: e.isError,
-          ...(changed && { edited: true }),
-        };
-        if (!changed && !hit) remember(e, m);
-        push(m, i, [
+        push(resultMessage(e, edit, cleared), i, [
           ...(e.outcome === "unknown" ? ["unknown-result"] : []),
           ...(cleared ? ["cleared"] : []),
           ...editedStages,
@@ -655,21 +673,11 @@ function baseComposition(events: readonly AgentEvent[], upTo: number, branch = f
 
 /** 模型可见的事件类型;其他事件只给人看或间接改变投影。 */
 export function isProjected(e: AgentEvent, events: readonly AgentEvent[] = []): boolean {
-  if (
-    (e.type === "tool/result" || e.type === "tool/unresolved") &&
-    e.callEvent !== undefined &&
-    events[e.callEvent]?.type === "tool/call"
-  )
-    return false;
+  if (nestedCall(e, events) !== undefined) return false;
   return (
+    isDialogue(e) ||
     e.type === "session/start" ||
     e.type === "session/directory" ||
-    e.type === "user/message" ||
-    e.type === "custom/message" ||
-    e.type === "task/report" ||
-    (e.type === "user/shell" && !e.excludeFromContext) ||
-    e.type === "assistant/message" ||
-    e.type === "context/branch" ||
     e.type === "tool/result" ||
     e.type === "tool/unresolved"
   );

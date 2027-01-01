@@ -16,6 +16,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { CodemodeSettings } from "./codemode.js";
 import { type CompactionAcceptance, renamedSummaryTemplate } from "./compaction-presets.js";
+import type { Price } from "./cost.js";
 import { lockFile } from "./file-lock.js";
 import type { CompactionTiming, CompactionTrigger } from "./loop.js";
 import type { EffortLevel, Provider } from "./provider.js";
@@ -38,16 +39,11 @@ import type { StatusStyle } from "./status-bar.js";
 import type { SubagentType } from "./subagent.js";
 import type { DescriptionLevel } from "./tools.js";
 
-/** 每百万 token 的价格(美元)。缺哪项就不计哪项;整个缺省 = 不显示费用。 */
 /** 工具结果在对话流里的可见度:count 只报行数,head 前几行,tail 后几行,all 全部。 */
 export type ResultView = "count" | "head" | "tail" | "all";
 
-export type ModelPrice = {
-  input: number;
-  output: number;
-  cacheRead?: number;
-  cacheWrite?: number;
-};
+/** 每百万 token 的价格(美元)。缺哪项就不计哪项;整个缺省 = 不显示费用。 */
+export type ModelPrice = Price;
 
 /** 单个模型的能力数据。字符串形式等价于只有 name。 */
 export type ModelConfig = {
@@ -149,16 +145,17 @@ export type PromptConfig = {
   claudeInstructions?: boolean;
   /** ~/.claude/commands 与项目的 .claude/commands 作为提示词模板:缺省开。 */
   claudeCommands?: boolean;
-  /** 默认手动 /名 调用;自动模式仅提供所选目录,不限制已有的文件读取能力。 */
+  /** 缺省自动:只提供所选目录,不限制已有的文件读取能力;手动模式只由用户用 /名 调用。 */
   skills?: SkillsConfig;
 };
+
+/** 扩展模块路径 → 它的命令行开关的值。 */
+export type ExtensionOptions = Record<string, Record<string, boolean | string>>;
 
 /**
  * 预设:一组命名好的启动参数,`--preset 名`。命令行显式给的参数仍然优先。
  * 指令文件在这里当"预设指令器":不同预设指向不同的 system-prompt / append 文件与段组合。
  */
-export type ExtensionOptions = Record<string, Record<string, boolean | string>>;
-
 export type Preset = {
   /** 代码执行资源在启动时固定,保存设置不重建已有系统提示词。 */
   codemode?: Partial<CodemodeSettings>;
@@ -186,7 +183,7 @@ export type Preset = {
   compactionTrigger?: CompactionTrigger;
   /** 自动模式检查时机;缺省请求前加自然回合后。 */
   compactionTiming?: CompactionTiming;
-  /** 自动压缩阈值 = 窗口 − 这个余量;缺省 32000。 */
+  /** 自动压缩阈值 = 窗口 − 这个余量;缺省 16384。 */
   compactionReserve?: number;
   /** 提早触发压缩的窗口比例;0 = 关闭,开启建议 0.8。 */
   compactionRatio?: number;
@@ -208,7 +205,7 @@ export type Preset = {
   results?: Record<string, ResultView>;
   /** 事实附注:repeats 同样参数的重复失败,slow 比中位耗时慢得多的调用,date 日期变化。缺省全开。 */
   facts?: { repeats?: boolean; slow?: boolean; date?: boolean };
-  /** plan 工具总开关:关了定义不发(每次请求省 170–250 token)、复述不做。缺省开。 */
+  /** plan 工具总开关:关了定义不发(每次请求省 170–250 token)、复述不做。缺省关。 */
   plan?: boolean;
   /** grep 与 glob 两个搜索工具。缺省关:模型用 bash 搜索。 */
   searchTools?: boolean;
@@ -304,7 +301,7 @@ export type KernelConfig = {
   prompt?: PromptConfig;
   /**
    * 全局缺省:与预设同形,只收 settings.ts 的 preset 目标。解析顺序 命令行 > --preset 指的预设 > defaults > 内置缺省。
-   * 模板把每个旋钮的内置缺省值都列出来,改哪个就改哪个。
+   * 模板留空;写进来的值会钉住,没写的键跟随内置缺省。
    */
   defaults?: Preset;
   /** 命名预设。 */
@@ -511,7 +508,7 @@ export function updateConfig(
 }
 
 /** 凭据文件:~/.clarook/credentials.json,环境变量 CLAROOK_CREDENTIALS 可改。key 只进这里,配置文件里不出现。 */
-export function credentialsPath(env = process.env): string {
+function credentialsPath(env = process.env): string {
   return env.CLAROOK_CREDENTIALS?.trim() || join(clarookHome(env), "credentials.json");
 }
 
@@ -628,7 +625,7 @@ export function addModel(
 /** 一层设置里不经登记表核对形态的几项。 */
 function checkLayer(values: Preset | undefined): void {
   if (values?.codemode !== undefined) {
-    if (!values.codemode || typeof values.codemode !== "object" || Array.isArray(values.codemode))
+    if (!plainObject(values.codemode))
       throw new Error("codemode must be an object of code execution settings");
     for (const [key, value] of Object.entries(values.codemode)) {
       const def = settingDef(`codemode.${key}`);
@@ -660,30 +657,49 @@ function checkLayer(values: Preset | undefined): void {
     throw new Error("subagents.completion takes continue or notify");
 }
 
+const plainObject = (value: unknown): value is Record<string, unknown> =>
+  !!value && typeof value === "object" && !Array.isArray(value);
+
+type Layer = readonly [label: string, values: Preset | undefined];
+
 function validate(raw: unknown, path: string): KernelConfig {
   const c = raw as Partial<KernelConfig>;
   if (!c || typeof c !== "object" || typeof c.default !== "string" || !c.providers) {
     throw new Error(`config is missing default or providers: ${path}`);
   }
   // 形状先查:下面的检查按对象读这几层,写成字符串或 null 时说出是哪个键,不让 TypeError 露出去。
-  const isObject = (value: unknown) =>
-    typeof value === "object" && value !== null && !Array.isArray(value);
+  const entries = (table: unknown, name: string) =>
+    plainObject(table)
+      ? Object.entries(table).map(([key, value]) => [`${name}.${key}`, value] as const)
+      : [];
   const shapes: (readonly [string, unknown])[] = [
     ["providers", c.providers],
-    ...(isObject(c.providers)
-      ? Object.entries(c.providers).map(([name, p]) => [`providers.${name}`, p] as const)
-      : []),
+    ...entries(c.providers, "providers"),
     ...(c.defaults === undefined ? [] : [["defaults", c.defaults] as const]),
     ...(c.presets === undefined ? [] : [["presets", c.presets] as const]),
-    ...(isObject(c.presets)
-      ? Object.entries(c.presets as object).map(
-          ([name, preset]) => [`presets.${name}`, preset] as const,
-        )
-      : []),
+    ...entries(c.presets, "presets"),
   ];
   for (const [label, value] of shapes)
-    if (!isObject(value)) throw new Error(`${label} must be an object in the config: ${path}`);
-  // 退役的键与改名的值一次全部列出,每条一行说怎么改:旧配置往往同时带着好几处,逐个报要改一处跑一次。
+    if (!plainObject(value)) throw new Error(`${label} must be an object in the config: ${path}`);
+  const layers: Layer[] = [
+    ["defaults", c.defaults],
+    ...Object.entries(c.presets ?? {}).map(([name, preset]): Layer => [`presets.${name}`, preset]),
+  ];
+  const retired = retiredSettings(c, layers);
+  if (retired.length) throw new Error(retired.join("\n"));
+  for (const [label, values] of layers)
+    try {
+      checkLayer(values);
+    } catch (error) {
+      // 同一项可以写在 defaults 和每个方案里:说出是哪一段、哪个文件。
+      throw new Error(`${(error as Error).message} (${label} in ${path})`);
+    }
+  for (const [name, p] of Object.entries(c.providers)) checkProvider(name, p);
+  return c as KernelConfig;
+}
+
+/** 退役的键与改名的值一次全部列出,每条一行说怎么改:旧配置往往同时带着好几处,逐个报要改一处跑一次。 */
+function retiredSettings(c: Partial<KernelConfig>, layers: readonly Layer[]): string[] {
   const retired: string[] = [];
   // 内核不再审批工具调用;旧的审批配置启动即报错,说明换成什么。
   const noApproval =
@@ -692,12 +708,6 @@ function validate(raw: unknown, path: string): KernelConfig {
     if (key in c) retired.push(`Remove ${key} from the config. ${noApproval}`);
   if (c.subagents && "approval" in c.subagents)
     retired.push(`Remove subagents.approval from the config. ${noApproval}`);
-  const layers = [
-    ["defaults", c.defaults],
-    ...Object.entries(c.presets ?? {}).map(
-      ([name, preset]) => [`presets.${name}`, preset] as const,
-    ),
-  ] as const;
   for (const [label, values] of layers)
     for (const key of ["approve", "approval"])
       if (values && key in values)
@@ -724,70 +734,52 @@ function validate(raw: unknown, path: string): KernelConfig {
         `Change ${label}.compactionPrompt from "${values?.compactionPrompt}" to "${renamed}"; the summary template was renamed.`,
       );
   }
-  for (const [name, p] of Object.entries(c.providers))
+  for (const [name, p] of Object.entries(c.providers ?? {}))
     for (const m of Array.isArray(p?.models) ? p.models : [])
       if (m && typeof m === "object" && "cacheTtlSeconds" in m)
         retired.push(
           `provider ${name}, model ${m.name}: cacheTtlSeconds was replaced by promptCache: { "short": seconds, "long": seconds }`,
         );
-  if (retired.length) throw new Error(retired.join("\n"));
-  for (const [label, values] of [
-    ["defaults", c.defaults] as const,
-    ...Object.entries(c.presets ?? {}).map(
-      ([name, preset]) => [`presets.${name}`, preset] as const,
-    ),
-  ])
-    try {
-      checkLayer(values);
-    } catch (error) {
-      // 同一项可以写在 defaults 和每个方案里:说出是哪一段、哪个文件。
-      throw new Error(`${(error as Error).message} (${label} in ${path})`);
-    }
-  for (const [name, p] of Object.entries(c.providers)) {
-    if (
-      p.protocol !== "openai" &&
-      p.protocol !== "anthropic" &&
-      p.protocol !== "openai-responses"
-    ) {
-      throw new Error(`provider ${name}: protocol must be openai, openai-responses or anthropic`);
-    }
-    if (p.dialect !== undefined && !(OPENAI_DIALECTS as readonly unknown[]).includes(p.dialect))
-      throw new Error(
-        `provider ${name}: dialect must be ${OPENAI_DIALECTS.slice(0, -1).join(", ")} or ${OPENAI_DIALECTS.at(-1)}`,
-      );
-    checkTemplateArgs(`provider ${name}`, p.chatTemplateArgs);
-    if (typeof p.baseUrl !== "string" || !Array.isArray(p.models)) {
-      throw new Error(`provider ${name} is missing baseUrl or models`);
-    }
-    for (const m of p.models) {
-      const ok = typeof m === "string" || (typeof m === "object" && typeof m?.name === "string");
-      if (!ok)
-        throw new Error(`provider ${name}: models entries must be strings or objects with a name`);
-      if (typeof m === "string") continue;
-      checkTemplateArgs(`provider ${name}, model ${m.name}`, m.chatTemplateArgs);
-      if (m.imageInput !== undefined && typeof m.imageInput !== "boolean")
-        throw new Error(`provider ${name}, model ${m.name}: imageInput must be true or false`);
-      if (m.promptCache !== undefined) {
-        const tiers = m.promptCache as unknown;
-        const valid =
-          typeof tiers === "object" &&
-          tiers !== null &&
-          !Array.isArray(tiers) &&
-          Object.entries(tiers).every(
-            ([tier, seconds]) =>
-              (tier === "short" || tier === "long") &&
-              typeof seconds === "number" &&
-              Number.isFinite(seconds) &&
-              seconds > 0,
-          );
-        if (!valid)
-          throw new Error(
-            `provider ${name}, model ${m.name}: promptCache takes positive seconds under short and long`,
-          );
-      }
+  return retired;
+}
+
+function checkProvider(name: string, p: ProviderConfig): void {
+  if (p.protocol !== "openai" && p.protocol !== "anthropic" && p.protocol !== "openai-responses") {
+    throw new Error(`provider ${name}: protocol must be openai, openai-responses or anthropic`);
+  }
+  if (p.dialect !== undefined && !(OPENAI_DIALECTS as readonly unknown[]).includes(p.dialect))
+    throw new Error(
+      `provider ${name}: dialect must be ${OPENAI_DIALECTS.slice(0, -1).join(", ")} or ${OPENAI_DIALECTS.at(-1)}`,
+    );
+  checkTemplateArgs(`provider ${name}`, p.chatTemplateArgs);
+  if (typeof p.baseUrl !== "string" || !Array.isArray(p.models)) {
+    throw new Error(`provider ${name} is missing baseUrl or models`);
+  }
+  for (const m of p.models) {
+    const ok = typeof m === "string" || (typeof m === "object" && typeof m?.name === "string");
+    if (!ok)
+      throw new Error(`provider ${name}: models entries must be strings or objects with a name`);
+    if (typeof m === "string") continue;
+    checkTemplateArgs(`provider ${name}, model ${m.name}`, m.chatTemplateArgs);
+    if (m.imageInput !== undefined && typeof m.imageInput !== "boolean")
+      throw new Error(`provider ${name}, model ${m.name}: imageInput must be true or false`);
+    if (m.promptCache !== undefined) {
+      const tiers = m.promptCache as unknown;
+      const valid =
+        plainObject(tiers) &&
+        Object.entries(tiers).every(
+          ([tier, seconds]) =>
+            (tier === "short" || tier === "long") &&
+            typeof seconds === "number" &&
+            Number.isFinite(seconds) &&
+            seconds > 0,
+        );
+      if (!valid)
+        throw new Error(
+          `provider ${name}, model ${m.name}: promptCache takes positive seconds under short and long`,
+        );
     }
   }
-  return c as KernelConfig;
 }
 
 /** 引用写错时那一项会原样发给服务器,强度设置就悄悄失效,所以启动时报。 */
@@ -1043,9 +1035,6 @@ const CONFIG_SHAPE: Shape = {
     },
   },
 };
-
-const plainObject = (value: unknown): value is Record<string, unknown> =>
-  !!value && typeof value === "object" && !Array.isArray(value);
 
 /** 一行提示里列出的未知键个数。 */
 const SHOWN_KEYS = 5;

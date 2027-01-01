@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { HOOK_CANCELLED, waitForHook } from "./cancellable.js";
 import { stripLogPointer } from "./compaction.js";
 import { CHECKPOINT_PROMPTS, DEFAULT_COMPACTION_SETTINGS } from "./compaction-presets.js";
 import { estimateInput, estimateTokens } from "./context.js";
@@ -7,7 +8,7 @@ import { completeRecorded } from "./exchange.js";
 import { history, setHistoryLabel } from "./history.js";
 import { selectedHistory, validateHistoryInput } from "./history-input.js";
 import type { EventLog } from "./log.js";
-import { HOOK_CANCELLED, type TurnDeps, waitForHook } from "./loop.js";
+import type { TurnDeps } from "./loop.js";
 import { branchMessages, compactionState, type Message, serializeMessages } from "./messages.js";
 import {
   assertNativeSource,

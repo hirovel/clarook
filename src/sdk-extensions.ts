@@ -4,11 +4,11 @@ import { type LifecycleEvent, notifyLifecycle } from "../cli/extension-lifecycle
 import { importExtensionModules, loadExtensions } from "../cli/extensions.js";
 import { discoverExtensionResources } from "../cli/resource-paths.js";
 import { sessionDirectoryError } from "../cli/session-directory.js";
+import { cancellable } from "./cancellable.js";
 import { freezeJson } from "./json-snapshot.js";
 import type { EventLog } from "./log.js";
 import type { SdkExtensionOptions, SdkResources } from "./resource-types.js";
 import { directoryAt } from "./session-directory.js";
-import { cancellable } from "./session-work.js";
 
 /** 文件来源由嵌入应用选择，同一代代码一直持有到最后一个扩展释放。 */
 export async function prepareSdkExtensions(

@@ -50,7 +50,7 @@ function normalize(items: { id?: string; text: string; status: PlanStatus }[]): 
   return items.map((it, i) => ({ id: it.id ?? String(i + 1), text: it.text, status: it.status }));
 }
 
-export function summary(items: PlanItem[]): string {
+function summary(items: PlanItem[]): string {
   const count = (s: PlanStatus) => items.filter((i) => i.status === s).length;
   return [
     `${items.length} step${items.length === 1 ? "" : "s"}`,

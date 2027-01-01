@@ -9,7 +9,7 @@ import {
 } from "./compaction-presets.js";
 import { contextTokens, estimateInput, estimateTokens, messageTokens } from "./context.js";
 import type { AgentEvent, Usage } from "./events.js";
-import { history } from "./history.js";
+import { history, isDialogue } from "./history.js";
 import { imageTokens } from "./images.js";
 import {
   type Composition,
@@ -86,28 +86,11 @@ export function legalizeCut(events: readonly AgentEvent[], cut: number): number 
       break;
     }
   }
-  if (
-    !first ||
-    first.type === "user/message" ||
-    first.type === "custom/message" ||
-    first.type === "task/report" ||
-    first.type === "user/shell" ||
-    first.type === "context/branch" ||
-    first.type === "assistant/message"
-  )
-    return c;
+  if (!first || isDialogue(first)) return c;
   const before = c;
   c = 1;
   for (const [index, e] of route.entries(true)) {
-    if (index >= before) continue;
-    if (
-      e?.type === "user/message" ||
-      e?.type === "custom/message" ||
-      e?.type === "task/report" ||
-      e?.type === "context/branch" ||
-      e?.type === "assistant/message" ||
-      (e?.type === "user/shell" && !e.excludeFromContext)
-    ) {
+    if (index < before && isDialogue(e)) {
       c = index;
       break;
     }
@@ -620,12 +603,8 @@ export function checkpointSummary(
       }
     }
     const startsTurn =
-      cutEvent?.type === "user/message" ||
-      cutEvent?.type === "custom/message" ||
-      cutEvent?.type === "task/report" ||
       cutEvent?.type === "session/directory" ||
-      cutEvent?.type === "context/branch" ||
-      (cutEvent?.type === "user/shell" && !cutEvent.excludeFromContext);
+      (cutEvent && cutEvent.type !== "assistant/message" && isDialogue(cutEvent));
     if (!startsTurn) {
       for (let index = kept - 1; index >= 0; index--) {
         if (rows[index]?.message.role === "user") {
