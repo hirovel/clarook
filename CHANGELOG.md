@@ -150,7 +150,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Security
 
-- `/files` restores only files recorded with a fixed full path. Before, a prepared session file could make a confirmed restore write outside the project. Files outside the session directory are listed first, and the cursor then starts on Cancel.
+- `/files` restores only files recorded with a fixed full path. Before, a prepared session file could make a confirmed restore write outside the project. Files outside the project are listed first with their full path, and the cursor then starts on Cancel.
 - A session file with a damaged event is refused with the line that is wrong. Before, it could close the interface or end the start without a message.
 - Names, paths and links that come from session files, packages and servers can no longer send control sequences to the terminal, in the window title, in command-line output or as hidden links. Links and images that an extension writes as raw control sequences are shown as text.
 

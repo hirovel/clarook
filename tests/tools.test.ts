@@ -16,7 +16,8 @@ import {
   truncateSync,
   writeFileSync,
 } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { homedir } from "node:os";
+import { basename, join, parse, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Type } from "@sinclair/typebox";
 import { describe, expect, it, vi } from "vitest";
@@ -1018,7 +1019,7 @@ describe("文件工具", () => {
     });
 
     // 别人的会话文件里按进程解析的路径:目录在这里对得上,也不能恢复。别处在项目外的写明在外面。
-    const forged = (path: string, cwd: string) => {
+    const forged = (path: string, cwd: string, session = process.cwd(), startedIn = session) => {
       const index = log.append({
         type: "ext/event",
         at: "t",
@@ -1026,7 +1027,10 @@ describe("文件工具", () => {
         kind: "change",
         payload: { by: "write", path, cwd, before: null, beforeHash: null, afterHash: "x" },
       });
-      return planRestore(log.events, [index], process.cwd()).files.map((f) => [f.state, f.outside]);
+      return planRestore(log.events, [index], session, { startedIn }).files.map((f) => [
+        f.state,
+        f.outside,
+      ]);
     };
     const here = realPath(process.cwd());
     const unfixed = [["unfixed", undefined]];
@@ -1038,6 +1042,11 @@ describe("文件工具", () => {
       expect(forged("/proc/self/cwd/package.json", "/proc/self/cwd")).toEqual(unfixed);
     expect(forged(join(here, "package.json"), here)).toEqual([["changed", undefined]]);
     expect(forged(file("kept.txt"), here)).toEqual([["changed", true]]);
+    // 会话目录也是文件里写的:不在启动目录里,或包着用户目录,就没有哪个文件算项目内。
+    expect(forged(file("kept.txt"), root, root)).toEqual([["changed", undefined]]);
+    expect(forged(file("kept.txt"), root, root, here)).toEqual([["changed", true]]);
+    const top = parse(realPath(homedir())).root;
+    expect(forged(file("kept.txt"), top, top)).toEqual([["changed", true]]);
 
     const count = changes().length;
     // /settings 为本会话关掉后,重新准备会话资源不会按启动参数打开。

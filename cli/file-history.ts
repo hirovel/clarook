@@ -14,6 +14,7 @@ import {
   rmdirSync,
   rmSync,
 } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, isAbsolute, normalize, relative, resolve } from "node:path";
 import { type AgentEvent, now } from "../src/events.js";
 import { history } from "../src/history.js";
@@ -109,6 +110,15 @@ export const appendFiles = (
 
 /** 目录比较用的键:真实路径;Windows 路径不分大小写,统一小写(与 projectTrustKey 一致,但目录不存在时不报错)。 */
 const directoryKey = (path: string): string => pathKey(realPath(path));
+
+/**
+ * 会话目录能不能当作用户自己的项目。它来自会话文件,别人可以把它写成 / 或用户目录,让哪里都算“项目内”;
+ * 启动目录才是用户自己选的。包着用户目录的目录不是项目。
+ */
+function isOwnProject(cwd: string, startedIn: string): boolean {
+  const root = realPath(cwd);
+  return inside(realPath(startedIn), root) && !inside(root, realPath(homedir()));
+}
 
 /**
  * 只差大小写的两个路径在不分大小写的卷上是同一个文件:再按设备与 inode 认。名字不同的从不合并:
@@ -305,12 +315,13 @@ function misdirected(files: readonly RestoreFile[]): Map<string, string> {
  * Clarook 最后一次写下的内容(日志顺序就是时间顺序,跨路线也成立)。磁盘已等于目标的不列出。
  * 撤销(undo)时期望的是那次恢复自己写下的内容:恢复之后 Clarook 又改过的文件算作 changed。
  * 在别的会话目录里做的改动列为 elsewhere;全部在别处时整体拒绝,directory 说明在哪里。
+ * startedIn 是用户启动 Clarook 的目录:会话目录不在它里面时,全部文件算作 outside。
  */
 export function planRestore(
   events: readonly AgentEvent[],
   indices: readonly number[],
   cwd: string,
-  opts: { undo?: boolean } = {},
+  opts: { undo?: boolean; startedIn?: string } = {},
 ): RestorePlan {
   const same = new Map<string, string>();
   const fileOf = (path: string) => {
@@ -326,6 +337,7 @@ export function planRestore(
     if (change && !earliest.has(fileOf(change.path))) earliest.set(fileOf(change.path), change);
   }
   const root = directoryKey(cwd);
+  const own = isOwnProject(cwd, opts.startedIn ?? cwd);
   const keys = new Map<string, string>();
   const fixed = (change: FileChange) => fixedPath(change.cwd) && fixedPath(change.path);
   const here = (change: FileChange) => {
@@ -373,7 +385,7 @@ export function planRestore(
       path: change.path,
       cwd: change.cwd,
       ...(shell && { shell }),
-      ...(!inside(change.cwd, change.path) && { outside: true as const }),
+      ...((!own || !inside(change.cwd, change.path)) && { outside: true as const }),
       ...(change.mode !== undefined && { mode: change.mode }),
       before,
       beforeHash,

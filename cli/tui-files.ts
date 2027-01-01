@@ -49,7 +49,7 @@ import { c } from "./theme.js";
 import { type DiffLine, numberedHunks } from "./tools/diff.js";
 import { realPath } from "./tools/fs.js";
 import type { TuiContext } from "./tui-context.js";
-import { failed, plainDisplayText, said } from "./tui-format.js";
+import { failed, homePath, plainDisplayText, said } from "./tui-format.js";
 import { choose, openDialog, title } from "./tui-menu.js";
 import { shellInput } from "./tui-shell.js";
 import {
@@ -175,7 +175,7 @@ async function confirmRestore(
   const ready = plan.files.some((file) => file.state === "ready");
   const outside = plan.files.filter((file) => file.outside);
   const row = (file: RestorePlan["files"][number]) =>
-    `${shownPath(file.path, ctx.cwd)}${file.outside ? ` · ${c.notice("outside the project")}` : ""} · ${file.change === "created" ? "created since · will be deleted" : file.change}${file.shell ? ` · ${whileRan(file.shell)}` : ""}${file.reason ? ` · ${plainDisplayText(file.reason)}` : ""}`;
+    `${file.outside ? `${shownText(homePath(file.path))} · ${c.notice("outside the project")}` : shownPath(file.path, ctx.cwd)} · ${file.change === "created" ? "created since · will be deleted" : file.change}${file.shell ? ` · ${whileRan(file.shell)}` : ""}${file.reason ? ` · ${plainDisplayText(file.reason)}` : ""}`;
   // 会话文件可能是别人给的:项目外的文件一条都不折起来。多到确认框里放不下时先单独列一页。
   if (outside.length > ctx.deps.terminal.rows / 4)
     await openDialog<void>(ctx, (done) =>
@@ -262,7 +262,9 @@ export async function restoreAfter(
   select?: () => Promise<void>,
 ): Promise<void> {
   if (busy(ctx)) return;
-  const plan = planRestore(ctx.log.events, changesAfter(ctx.log.events, position), ctx.cwd);
+  const plan = planRestore(ctx.log.events, changesAfter(ctx.log.events, position), ctx.cwd, {
+    startedIn: ctx.deps.startedIn ?? ctx.cwd,
+  });
   const record = await confirmRestore(ctx, plan, {
     point,
     ...(select && {
@@ -288,7 +290,10 @@ async function undoLastRestore(ctx: TuiContext): Promise<void> {
     ctx.note(said("No file restore on this route to undo."));
     return;
   }
-  const plan = planRestore(ctx.log.events, last.changes, ctx.cwd, { undo: true });
+  const plan = planRestore(ctx.log.events, last.changes, ctx.cwd, {
+    undo: true,
+    startedIn: ctx.deps.startedIn ?? ctx.cwd,
+  });
   const record = await confirmRestore(ctx, plan, {
     point: `how they were before ${undoTarget(last.record)}`,
     undoes: last.record.id,

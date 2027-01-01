@@ -310,6 +310,8 @@ export type TuiAppDeps = {
   projectTrust?: ProjectTrustChoice;
   /** git 运行器的选项;测试注入 spawn 来数进程。 */
   git?: GitRunOptions;
+  /** 用户启动 Clarook 的目录(--worktree 时是工作树);会话目录可以是别处。 */
+  startedIn?: string;
   /** --worktree 的工作树:会话目录在它里面时,头部在会话名前写 worktree 名 · 分支。 */
   worktree?: { name: string; branch: string; dir: string };
   bindAgent?: (agent: Agent) => void;

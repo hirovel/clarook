@@ -396,6 +396,7 @@ export async function startTuiSession(options: {
           terminal,
           ...(options.worktree && { worktree: options.worktree }),
           cwd: runtime?.cwd ?? directoryAt(session.log.events)?.cwd ?? entryCwd,
+          startedIn: entryCwd,
           log: session.log,
           sessionLogs: () => session.sessions.logs(),
           tasks: session.sessions,
