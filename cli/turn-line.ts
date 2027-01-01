@@ -273,15 +273,16 @@ export class TurnLines {
         const at = endedAt(ended, new Date());
         const sent = plural(requests, "request");
         const spent = cost ?? "";
-        // 放不下时先省请求数,再省时刻:改完之后跑没跑过更要紧。还放不下就省这一段,它不脱离文件段单独出现。
-        const full = [
-          [head, at, sent, spent, files, ran],
-          [head, at, spent, files, ran],
-          [head, spent, files, ran],
-        ]
+        // 放不下时先省请求数,再省时刻,然后是命令段;它接着文件段说,不单独出现。
+        const full = [files && ran, ""]
+          .flatMap((last) => [
+            [head, at, sent, spent, files, last],
+            [head, at, spent, files, last],
+            [head, spent, files, last],
+          ])
           .map((parts) => parts.filter(Boolean).join(" · "))
-          .find((line) => ran && visibleWidth(line) <= width);
-        return c.subtle(full ?? fitParts([head, at, sent, spent, files], width));
+          .find((line) => visibleWidth(line) <= width);
+        return c.subtle(full ?? fitParts([head, files], width));
       },
       // 改了几行要读副本再比较:这一行没露出来就不算。
       { rows: () => 1 },

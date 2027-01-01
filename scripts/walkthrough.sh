@@ -380,12 +380,12 @@ steps() { # steps <列> <行>
   start "$cols" "$rows" --trust --subagent
   step "--trust starts without the review" waitfor "○ Ready" 20
   step "no review on screen with --trust" bash -c "! tmux -L $DRIVE_SOCKET capture-pane -p -t s | grep -q 'Project extensions'"
-  # 受信的仓库:/diff 的工作树页由 git 读出,README.md 与扩展文件都还没跟踪。
+  # 受信的仓库:/diff 的工作树页由 git 读出,README.md、long-turn.md 与扩展文件都还没跟踪。
   lit "/diff"
   keys Enter
   step "/diff opens on the session page" waitfor "This session" 10
   keys Tab
-  step "/diff working tree lists untracked files from git" waitfor "Untracked · 2 files" 15
+  step "/diff working tree lists untracked files from git" waitfor "Untracked · 3 files" 15
   shot 09-diff-working-tree >/dev/null
   step "Esc leaves the working tree page" back
   # 受信仓库里 /review:假模型的审查者回一条发现;卡片列出它,发现作为一条自动消息进对话。

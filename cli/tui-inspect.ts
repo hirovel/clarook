@@ -382,7 +382,7 @@ function renderContext(ctx: TuiContext, width: number): string {
         : `${heading("Context")}  ${c.text(`estimated ${b.estimatedTokens} tok`)} ${c.muted(`of ${b.window} · ${pct(b.usedShare)}`)}`,
     ...shareLines(
       b.parts.map((p) => ({
-        name: p.label,
+        name: plainDisplayText(p.label),
         tokens: p.tokens,
         share: p.share,
         note: plural(p.count, "item"),

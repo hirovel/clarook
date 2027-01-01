@@ -1234,6 +1234,8 @@ describe("setup data and persistence", () => {
         terminal: new VirtualTerminal(60, 30),
         log: parentLog,
         readOnlyReason: "History is open for review.",
+        sessionsDir: join(dir, "another-folder"),
+        switchSession: async () => undefined,
         provider: running.app().agent.provider,
         tools: [],
         info: { model: "old", providerName: "fixture", sessionFile: running.file() },
@@ -1255,6 +1257,10 @@ describe("setup data and persistence", () => {
         history.inspector.key("\r");
         history.inspector.key("5");
         expect(history.inspector.lines(60).join("\n")).toContain("Captured before HTTP dispatch");
+        // 从别的文件夹打开的只读会话不在这个文件夹的列表里,仍要能选到它自己。
+        history.inspector.close();
+        await history.command("/session resume");
+        expect(history.dialogLines().join("\n")).toContain("1/1");
       } finally {
         history.stop();
       }

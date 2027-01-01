@@ -4,7 +4,7 @@
 // (查看类在下半部分,编辑类在 tui-edit,槽类在 tui-slots,选单在 tui-menu)。
 
 import { existsSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { Marked } from "marked";
 import type { DeliverAs } from "../src/agent.js";
 import { codemodeSettings } from "../src/codemode.js";
@@ -230,26 +230,35 @@ const expanding = (entry: Invocation["entry"]): string =>
   );
 
 /**
- * 一起取回的几条拼成的草稿里,模板与技能调用各占哪一段。没改过的按原来那条的全文认,参数里可以有空行;
- * 改过参数的按名字认,到这一段为止。用户自己打在中间的 /名 不在取回的里面,仍是文字。
+ * 一起取回的几条拼成的草稿里,模板与技能调用各占哪一段。按取回的次序逐条找,每条只认一处:原文还在就用原文
+ * (参数里可以有空行),改过参数的按名字认到这一段末尾。用户自己打在中间的 /名 不占名额,仍是文字。
  */
 export function recalledCalls(
   ctx: TuiContext,
   text: string,
 ): (Invocation & { from: number; to: number })[] {
-  const { recalled } = ctx;
   const found: (Invocation & { from: number; to: number })[] = [];
-  if (!recalled.length || ctx.editor.getExpandedText().trim() !== text.trim()) return found;
-  for (const { 0: name, index: from } of text.matchAll(/(?<=^|\n\n)\/\S+/g)) {
-    if (from < (found.at(-1)?.to ?? 0)) continue;
-    const named = recalled.filter((call) => /^\S+/.exec(call)?.[0] === name);
-    if (!named.length) continue;
-    const unchanged = named
-      .filter((call) => `${text}\n\n`.startsWith(`${call}\n\n`, from))
-      .map((call) => from + call.length);
-    const to = unchanged.length ? Math.max(...unchanged) : `${text}\n\n`.indexOf("\n\n", from);
-    const call = invocationOf(text.slice(from, to), ctx);
-    if (call) found.push({ ...call, from, to });
+  if (ctx.editor.getExpandedText().trim() !== text.trim()) return found;
+  // 前后各补一个空行:每一段都夹在空行之间,这里的下标正好是 text 里那一段的开头。
+  const padded = `\n\n${text}\n\n`;
+  let at = 0;
+  /** 从 at 起第一段以同一个 /名 开头的;/pick 不认 /pick2。 */
+  const named = (call: string) => {
+    const head = `\n\n${call.split(/\s/, 1)[0]}`;
+    let from = padded.indexOf(head, at);
+    while (from >= 0 && /\S/.test(padded[from + head.length] ?? ""))
+      from = padded.indexOf(head, from + 1);
+    return from;
+  };
+  for (const call of ctx.recalled) {
+    const exact = padded.indexOf(`\n\n${call}\n\n`, at);
+    const from = exact < 0 ? named(call) : exact;
+    if (from < 0) continue;
+    const to = exact < 0 ? padded.indexOf("\n\n", from + 2) - 2 : from + call.length;
+    const invocation = invocationOf(text.slice(from, to), ctx);
+    if (!invocation) continue;
+    found.push({ ...invocation, from, to });
+    at = to;
   }
   return found;
 }
@@ -343,6 +352,7 @@ async function submitMessage(
             ))
         ) {
           ctx.draftImages = [];
+          ctx.recalled = [];
           ctx.editor.setText("");
           ctx.deps.inputs?.setDraft("", []);
         } else if ((draft || images.length) && sameImages()) {
@@ -350,6 +360,7 @@ async function submitMessage(
           const now = ctx.editor.getExpandedText();
           if (now.length > draft.length && now.startsWith(draft)) {
             ctx.draftImages = [];
+            ctx.recalled = [];
             ctx.editor.setText("");
             ctx.deps.inputs?.setDraft("", []);
             ctx.editor.setText(now.slice(draft.length));
@@ -1266,10 +1277,15 @@ async function sessionCommand(ctx: TuiContext, arg: string, ask = false): Promis
       const isCurrent = (file: string) =>
         currentFile !== undefined && resolve(file) === resolve(currentFile);
       // 只读打开的这份也列出来:选它就是重新准备,准备好才能接着写。
-      const sessions = () =>
-        listSessions(dir, { includeMessages: true }).filter(
-          (s) => ctx.deps.readOnlyReason || !isCurrent(s.file),
-        );
+      // 从别的文件夹打开的,不在这个目录的列表里,从它自己的目录取。
+      const sessions = () => {
+        const listed = listSessions(dir, { includeMessages: true });
+        const others = listed.filter((s) => !isCurrent(s.file));
+        if (!ctx.deps.readOnlyReason || !currentFile) return others;
+        if (others.length < listed.length) return listed;
+        const home = listSessions(dirname(currentFile), { includeMessages: true });
+        return [...home.filter((s) => isCurrent(s.file)), ...others];
+      };
       const list = sessions();
       if (list.length === 0) {
         ctx.note(said(`No other sessions in ${dir}/.`));

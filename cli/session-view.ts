@@ -289,6 +289,8 @@ export class PendingInputsView implements Component {
                   // 组件先清空再回调;消息已投递等失败时保留尚未应用的编辑。
                   editor.setText(text);
                   this.ctx.agent.editPending(item.id, text);
+                  // 之后取回的是改过的字,不是当时打的。
+                  this.ctx.typed.delete(item.id);
                   this.editing = undefined;
                   this.message = "Message updated.";
                 };

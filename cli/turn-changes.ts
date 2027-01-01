@@ -325,13 +325,15 @@ const BACKGROUND = /(?<![&>\\])&(?![&>\d])/g;
  * shell 的成功只说明它启动过。
  */
 function startsOnly(command: string): boolean {
-  const last = [...command.matchAll(BACKGROUND)].at(-1);
+  // 括号与花括号收在最后,不是另一件事。
+  const body = command.replace(/[\s)}]+$/, "");
+  const last = [...body.matchAll(BACKGROUND)].at(-1);
   return (
     last !== undefined &&
-    command
+    body
       .slice(last.index + 1)
       .split(/[;\n|]|&&/)
-      .every((part) => /^\s*(?:$|#|(?:disown|echo)\b)/.test(part))
+      .every((part) => /^\s*(?:$|(?:disown|echo)\b)/.test(part))
   );
 }
 
@@ -360,13 +362,15 @@ export function ranAfterChange(
     const e = events[i];
     if (e?.type === "tool/result") results.set(key(e), e);
   }
+  const executed = (result: Extract<AgentEvent, { type: "tool/result" }>) =>
+    result.durationMs !== undefined || result.executionEvent !== undefined;
   let commands = 0;
   let last: CommandEnd | undefined;
   for (const i of index.between(at, span.to, "tool/arguments")) {
     const e = events[i];
     if (e?.type !== "tool/arguments" || !SHELL_TOOLS.has(e.name) || !route.has(i)) continue;
     const result = results.get(key(e));
-    if (result && result.durationMs === undefined && result.executionEvent === undefined) continue;
+    if (result && !executed(result)) continue;
     commands++;
     const done = result?.executionEvent === undefined ? undefined : events[result.executionEvent];
     last = commandEnd(
@@ -377,6 +381,9 @@ export function ranAfterChange(
     );
   }
   if (last) return { commands, last };
+  // 脚本里与改动并行的命令可能排在改动之前、之后才跑完:说不准,就不说没有跑。
+  for (const result of results.values())
+    if (SHELL_TOOLS.has(result.name) && executed(result)) return undefined;
   return change?.index === at && change.change.by !== "shell" ? { commands } : undefined;
 }
 

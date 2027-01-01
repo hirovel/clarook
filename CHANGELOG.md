@@ -14,7 +14,10 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 - Extracting, cloning or forking a route works after you went back in the session tree and then asked a `/btw` question or compacted with a built-in strategy.
 - A session that is open read-only appears in its own `/session resume` list, so you can prepare it again and continue. Cancelling its preparation says so.
-- Prompt templates and skills that come back into the input with other queued messages are expanded when you send them again. Before, text after a template could be lost.
+- Prompt templates and skills that come back into the input with other queued messages are expanded when you send them again, and the text after them is kept.
+- A queued message you edited in `/session inputs` comes back into the input as edited, not as first typed.
+- Options such as `--model` still apply when you cancel the preparation of a resumed session and prepare it again.
+- Tool names with terminal control sequences are cleaned in `/inspect usage`.
 
 ## [0.2.0] - 2027-01-01
 

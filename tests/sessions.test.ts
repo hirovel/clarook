@@ -1235,6 +1235,14 @@ describe("listSessions / pruneSessions", () => {
   });
 
   it("回退后旁问与内置压缩都能提取,副本重建的请求不变;带着离开路线文字的自定义请求照旧拒绝", async () => {
+    const exchanged = (log: EventLog, request: number, question: string) =>
+      log.append({
+        type: "ext/event",
+        at: "",
+        source: "btw",
+        kind: "exchange",
+        payload: { request, question },
+      });
     /** 两次回退之后,在当前路线上旁问或压缩;工具途中也问一句。provider 可以换掉策略发出的消息。 */
     const rewound = async (
       strategy: CompactionStrategy,
@@ -1286,7 +1294,8 @@ describe("listSessions / pruneSessions", () => {
       await until(() => log.events.some((e) => e.type === "request" && e.reason === "side"));
       agent.selectHistory(kept);
       wentBack.resolve();
-      await late;
+      // 界面在答完之后才记下问答,同样落在新路线上。
+      exchanged(log, (await late).request, "btw before going back?");
       await agent.prompt("two");
       agent.selectHistory(kept);
       for (let turn = 0; turn < 5; turn++) await agent.prompt(`read ${turn}`);
@@ -1312,7 +1321,8 @@ describe("listSessions / pruneSessions", () => {
         async (agent, log) => {
           const before = history(log.events).position;
           await agent.compact();
-          await agent.ask("btw after compaction?");
+          const question = "btw after compaction?";
+          exchanged(log, (await agent.ask(question)).request, question);
           await agent.prompt("read more");
           await agent.compact();
           const after = history(log.events).position;
@@ -1334,6 +1344,13 @@ describe("listSessions / pruneSessions", () => {
       expect(reasons).toContain("side");
       expect(reasons).toContain("compaction");
       expect(JSON.stringify(copied)).not.toMatch(/Zanzibar|before going back/);
+      // 问答记着的请求下标跟着换成副本的。
+      for (const event of copied)
+        if (event.type === "ext/event" && event.source === "btw")
+          expect(requestInput(copied, event.payload.request as number).messages.at(-1)).toEqual({
+            role: "user",
+            content: event.payload.question,
+          });
       expect(copyHistory(copied, { kind: "route" })).toEqual(copied);
     }
 

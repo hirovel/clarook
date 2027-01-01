@@ -22,7 +22,23 @@ import { toolDefinitionsForRequest } from "./tool-definitions.js";
 
 export type SessionCopy = { kind: "tree" } | { kind: "route"; position?: number };
 
-const requestRecords = new Set(["http/start", "http/response", "http/end"]);
+/** 正文里记着请求下标的附加事件:HTTP 实录、旁问的问答、目标评估的结论与暂停。 */
+const requestRecords: Readonly<Record<string, readonly string[]>> = {
+  recording: ["http/start", "http/response", "http/end"],
+  btw: ["exchange"],
+  goal: ["verdict", "pause"],
+};
+
+/** 这条事件由哪次请求产生。保留、补全与换坐标都问这一处。 */
+function requestOf(event: AgentEvent): number | undefined {
+  if (event.type === "ext/event") {
+    const { request } = event.payload;
+    return requestRecords[event.source]?.includes(event.kind) && typeof request === "number"
+      ? request
+      : undefined;
+  }
+  return "request" in event && !isNavigation(event) ? event.request : undefined;
+}
 
 const attemptOf = (
   event: AgentEvent,
@@ -171,14 +187,7 @@ function routeEvents(
   const keep = new Set<number>();
   for (const [index, event] of route.entries()) {
     // 迟到的收尾可能追加在另一条路线(旁问没答完就回退);保留范围由发起它的请求或调用决定。
-    const request =
-      "request" in event && !isNavigation(event)
-        ? event.request
-        : event.type === "ext/event" &&
-            event.source === "recording" &&
-            requestRecords.has(event.kind)
-          ? (event.payload.request as number)
-          : undefined;
+    const request = requestOf(event);
     const owner =
       request !== undefined && source[request]?.type === "model/operation"
         ? route.callOwner(request)
@@ -258,11 +267,8 @@ function closeCauses(source: readonly AgentEvent[], keep: Set<number>): void {
       if (event) mapCauses(event, include);
     }
     source.forEach((event, index) => {
-      if (
-        (event.type === "request/usage" || event.type === "model/operation-end") &&
-        keep.has(event.request)
-      )
-        include(index);
+      const request = requestOf(event);
+      if (request !== undefined && keep.has(request) && !isProjected(event, source)) include(index);
       if (event.type === "tool/call" && keep.has(event.parent.callEvent)) include(index);
       const nested = nestedCall(event, source);
       if (nested !== undefined && keep.has(nested)) include(index);
@@ -274,8 +280,6 @@ function closeCauses(source: readonly AgentEvent[], keep: Set<number>): void {
       )
         include(index);
       if (event.type !== "ext/event" || event.source !== "recording") return;
-      if (requestRecords.has(event.kind) && keep.has(event.payload.request as number))
-        include(index);
       if (event.kind === "tool/start") {
         const args = source[event.payload.argumentsEvent as number];
         if (args?.type === "tool/arguments" && keep.has(args.callEvent)) {
@@ -359,14 +363,11 @@ function remapped(
       return event.body
         ? { ...event, body: { ...event.body, prefixEvents: B(event.body.prefixEvents) } }
         : event;
-    case "ext/event":
-      if (event.source !== "recording") return event;
-      if (requestRecords.has(event.kind))
-        return {
-          ...event,
-          payload: { ...event.payload, request: I(event.payload.request as number) },
-        };
-      if (event.kind === "tool/start")
+    case "ext/event": {
+      const request = requestOf(event);
+      if (request !== undefined)
+        return { ...event, payload: { ...event.payload, request: I(request) } };
+      if (event.source === "recording" && event.kind === "tool/start")
         return {
           ...event,
           payload: {
@@ -375,6 +376,7 @@ function remapped(
           },
         };
       return event;
+    }
     default:
       return mapCauses(event, I);
   }

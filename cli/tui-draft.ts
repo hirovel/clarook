@@ -34,14 +34,17 @@ export function clearDraft(ctx: TuiContext): boolean {
   const { recalled } = ctx;
   const { shellAsText } = ctx.view;
   ctx.draftImages = [];
+  ctx.recalled = [];
   const cleared = editor.clear(() => {
     ctx.draftImages = [...images, ...ctx.draftImages];
     // 标成聊天文字的 "!…" 找回来仍是聊天文字,不变成 shell 命令。
     ctx.view.shellAsText = shellAsText;
     ctx.recalled = recalled;
   });
-  if (!cleared) ctx.draftImages = images;
-  else {
+  if (!cleared) {
+    ctx.draftImages = images;
+    ctx.recalled = recalled;
+  } else {
     // 刚发出的消息还在读图时,清掉草稿就是不发了。
     ctx.inputReading?.abort();
     ctx.tui.requestRender();

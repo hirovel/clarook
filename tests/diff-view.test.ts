@@ -406,6 +406,7 @@ describe("/diff 选回合", () => {
         [edit(), ok, { run: "nohup serve > log 2>&1 &\necho $!" }],
         "then 2 commands, last left running",
       ],
+      [[edit(), { run: "(serve > log 2>&1 &)" }], "then 1 command, left running"],
       [[edit(), { run: "serve > log 2>&1 & sleep 1; curl :80 2>&1" }], "then 1 command ✓"],
       [[edit(), ok, { shell: "9\n" }], ""],
       [[{ shell: "0\n" }, ok], "then 1 command ✓"],
@@ -413,7 +414,7 @@ describe("/diff 选回合", () => {
       [[ok], ""],
     ];
     for (const [i, [steps]] of cases.entries()) {
-      if (i === 11) n = 0;
+      if (i === 12) n = 0;
       await s.turn(`turn ${i}`, ...steps);
     }
     // 用户自己的 ! 命令与恢复不是回合里跑的、改的。
@@ -439,7 +440,7 @@ describe("/diff 选回合", () => {
       const rest = app.lines(width).map((line) => stripAnsi(line).trim());
       expect(rest.filter((line) => /^(then|last|left|commands?)\b/.test(line))).toEqual([]);
     }
-    expect(ends(40)[0]).not.toMatch(/file|then/);
+    expect(ends(40)[0]).toBe("Done in 20s · 1 file +1 −1");
     app.stop();
   });
 });

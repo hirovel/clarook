@@ -1159,6 +1159,11 @@ export async function startTuiSession(options: {
             "This folder is trusted now and remembered, but its resources are not in use yet. /reload loads them.",
           ),
         );
+      // 只读的会话没准备成:命令行给的选项留给下一次,并说明这里还不能写、怎样接着写。
+      if (!old.runtime && !switched && !closed) {
+        startupArgv ??= argv;
+        old.view.note(said(READ_ONLY));
+      }
       // 资源、日志和切换标志各自收尾，一项失败不能跳过后面的释放。
       try {
         try {
@@ -1343,12 +1348,7 @@ export async function startTuiSession(options: {
     adoptSession(session);
     const readOnly = current.view;
     ready = switchSession({ kind: "resume", file: session.sessionFile }).then(
-      () => {
-        if (current.view !== readOnly) return true;
-        // 准备被取消:状态行与平时一样,要说明这里还不能写、怎样接着写。
-        if (!closed) readOnly.note(said(READ_ONLY));
-        return false;
-      },
+      () => current.view !== readOnly,
       (error) => {
         current.view.note(failed(errorMessage(error)));
         return false;

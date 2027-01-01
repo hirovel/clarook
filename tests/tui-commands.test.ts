@@ -1885,10 +1885,23 @@ describe("提交", () => {
     expect(sent()).toEqual(["Pick 5th\n\nrest\n\ncheck the log\n\nFollow two\n\nparagraphs"]);
     // 清空之后是新草稿:自己打在中间的 /名 照旧是文字。
     term.feed("\x1b[1;3A");
-    app.setDraft("");
+    term.feed("\x03");
     app.setDraft("see\n\n/follow me");
     term.feed("\r");
     expect(sent()).toEqual(["see\n\n/follow me"]);
+    // 每条取回的模板只认一处:别的消息里同名的文字照旧,正好相同的一段也不丢;在 /session inputs 里改过的取回改后的。
+    await app.command("/session inputs");
+    for (const key of ["\r", "\r", "\x01", "\x0b"]) term.feed(key);
+    term.feed("\x1b[200~edited\n\n/pick one two\x1b[201~");
+    term.feed("\r");
+    while (app.dialogLines().length) term.feed("\x1b");
+    await app.command("/pick a");
+    await app.submit("more");
+    await app.command("/pick a\n\nmore");
+    term.feed("\x1b[1;3A");
+    expect(app.draft()).toMatch(/^see\n\nedited\n\n\/pick one two\n/);
+    term.feed("\r");
+    expect(sent()).toEqual(["see\n\nedited\n\n/pick one two\n\nPick a\n\nmore\n\nPick a"]);
     app.stop();
   });
 });

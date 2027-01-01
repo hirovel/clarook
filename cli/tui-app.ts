@@ -1540,11 +1540,8 @@ export function createTuiApp(
     updateStatus();
 
     // ---------- 输入 ----------
-    /** 提交时编辑器先清空,清空会丢掉 recalled:留着清空前的那份给紧接着的提交。 */
-    let emptied = ctx.recalled;
     editor.onSubmit = (raw) => {
       // 编辑器先清空再回调;接收成功前恢复草稿,让附图归属与失败保留走同一条路径。
-      if (!ctx.recalled.length) ctx.recalled = emptied;
       editor.setText(raw);
       sendDraft(ctx, raw);
     };
@@ -1557,11 +1554,7 @@ export function createTuiApp(
       ),
     );
     editor.onChange = () => {
-      if (!editor.getExpandedText()) {
-        ctx.view.shellAsText = false;
-        emptied = ctx.recalled;
-        ctx.recalled = [];
-      }
+      if (!editor.getExpandedText()) ctx.view.shellAsText = false;
       deps.inputs?.setDraft(editor.getExpandedText(), ctx.draftImages);
     };
 
