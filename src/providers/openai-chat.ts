@@ -18,10 +18,9 @@ import { contentText } from "../tool-result.js";
 import { parseToolArgs } from "../tools.js";
 import { CHAT_CALL_ID, madeBy, wireCallId } from "./call-id.js";
 import { ProviderError } from "./errors.js";
-import { fetchModelIds, postEvents, requestBody } from "./http.js";
-import { mergeRetry, type RetryOptions, withRetry } from "./retry.js";
-import { streamError } from "./sse.js";
-import { withStreamAttempt } from "./stream.js";
+import { fetchModelIds, requestBody } from "./http.js";
+import type { RetryOptions } from "./retry.js";
+import { streamTurn } from "./stream.js";
 
 // ---------- OpenAI-compatible 适配器(先接一家,DeepSeek 走此协议) ----------
 
@@ -617,83 +616,41 @@ export function openaiCompat(opts: OpenAICompatOptions): Provider {
       return toWire(messagesOf(input), opts.reasoningField, opts.model, opts.providerName).map;
     },
     listModels: (signal) => fetchModelIds(`${baseUrl}/models`, headers, signal),
-    async complete(
-      input,
-      tools,
-      {
-        onStream,
-        signal,
-        onRetry,
-        onRaw,
-        onRequest,
-        record,
-        effort,
-        maxTokens,
-        purpose,
-        maxRetries,
-        superseded,
-        rewrite,
-        onResponse,
-      } = {},
-    ) {
-      const body = requestBody(
-        wire(input, tools, {
-          ...(purpose && { purpose }),
-          ...(effort && { effort }),
-          ...(maxTokens !== undefined && { maxTokens }),
-        }),
-      );
-
-      return withRetry(
-        () =>
-          withStreamAttempt(onStream, signal, async (emit) => {
-            const acc = newAcc();
-            const stream = postEvents(`${baseUrl}/chat/completions`, {
-              headers,
-              body,
-              signal,
-              record,
-              onRequest,
-              onRaw,
-              stallTimeoutMs: opts.stallTimeoutMs,
-              rewrite,
-              onResponse,
-              // 结束理由之后只剩用量与 [DONE]。用量没到就不记,不编造。停在输出上限的调用本来就是半截。
-              complete: () =>
-                acc.finishReason === "length" ||
-                (acc.finishReason !== undefined && !cutArguments(acc)),
-            });
-            let turn: AssistantTurn;
-            try {
-              for await (const chunk of stream.events) {
-                feedChunk(acc, chunk as SseChunk, emit, opts.reasoningField);
-              }
+    async complete(input, tools, options = {}) {
+      return streamTurn(
+        {
+          url: `${baseUrl}/chat/completions`,
+          headers,
+          body: requestBody(wire(input, tools, options)),
+          retry: opts.retry,
+          stallTimeoutMs: opts.stallTimeoutMs,
+        },
+        options,
+        (post, emit) => {
+          const acc = newAcc();
+          // 结束理由之后只剩用量与 [DONE]。用量没到就不记,不编造。停在输出上限的调用本来就是半截。
+          const stream = post(
+            () =>
+              acc.finishReason === "length" ||
+              (acc.finishReason !== undefined && !cutArguments(acc)),
+          );
+          return {
+            stream,
+            feed: (event) => feedChunk(acc, event as SseChunk, emit, opts.reasoningField),
+            finish(aborted) {
               acc.done = stream.done();
-              turn = finishAcc(acc, Boolean(signal?.aborted));
-            } catch (err) {
-              // 打断:已流出的部分作为 aborted turn 返回,由循环记入日志,不丢真相。
-              if (signal?.aborted) turn = finishAcc(acc, true);
-              else throw streamError(err, acc.usage, headers);
-            } finally {
-              await stream.saved();
-            }
-            if (turn.stopReason !== "aborted") {
-              for (const [index, slot] of acc.toolCalls.entries()) {
-                if (slot)
-                  emit?.({
-                    type: "tool/end",
-                    index,
-                    id: slot.id,
-                    name: slot.name,
-                    input: slot.argsJson,
-                  });
-              }
-            }
-            // 录制和最后一次展示回调都可能取消;交付前再判定,正常完成不重复解析。
-            if (signal?.aborted && turn.stopReason !== "aborted") turn = finishAcc(acc, true);
-            return turn;
-          }),
-        mergeRetry(opts.retry, { signal, onRetry, maxRetries, superseded }),
+              return finishAcc(acc, aborted);
+            },
+            usage: () => acc.usage,
+            calls: () =>
+              acc.toolCalls.map(({ id, name, argsJson }, index) => ({
+                index,
+                id,
+                name,
+                input: argsJson,
+              })),
+          };
+        },
       );
     },
   };

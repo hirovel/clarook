@@ -1,10 +1,10 @@
 // 登录对话框:没有 key 也能进界面,在界面里选供应商、贴 key、验证、选模型。列表选择器在 tui-list-picker.ts。
 // 不画框线;↑↓ 选,Enter 定,Esc 退。key 输入遮罩,只露尾四位,从不上屏、不进日志。
 
-import { defaultConfigPath, type ModelConfig, type ProviderConfig } from "../src/config.js";
+import { defaultConfigPath, type ModelConfig } from "../src/config.js";
 import { errorMessage } from "../src/providers/errors.js";
 import { K, keyLabel, pressed } from "./keybindings.js";
-import type { ProviderSummary } from "./model-settings.js";
+import type { ModelSettings, ProviderSummary } from "./model-settings.js";
 import {
   type CatalogListing,
   type CatalogProvider,
@@ -26,10 +26,7 @@ export const SAVE_MODEL_DEFAULT = "Use and save as default";
 export async function extraModelRows(
   provider: string,
   names: readonly string[],
-  deps: {
-    describeModel?(providerName: string, modelId: string): Promise<Inferred>;
-    addModel?(providerName: string, model: ModelConfig): void;
-  },
+  deps: Pick<ModelSettings, "describeModel" | "addModel">,
 ): Promise<{ rows: PickRow[]; inferred: Map<string, ModelConfig> }> {
   const inferred = new Map<string, ModelConfig>();
   const describe = deps.describeModel;
@@ -55,21 +52,18 @@ export function modelUseRows(): PickRow[] {
   ];
 }
 
-export type LoginDeps = {
+/**
+ * 有 removeKey 才列出删 key 的入口;有 describeModel,服务器上多出来的模型就可选;
+ * catalogProviders 与 addProvider 都有时,供应商列表末尾多一行 Other provider…。
+ */
+export type LoginDeps = Pick<
+  ModelSettings,
+  "removeKey" | "describeModel" | "addModel" | "catalogProviders" | "addProvider"
+> & {
   providers(): ProviderSummary[];
   /** 用这把 key 查供应商模型清单;失败可能来自凭据、接口或网络。返回服务器上的模型名。 */
   verifyKey(providerName: string, key: string, signal?: AbortSignal): Promise<string[]>;
   setKey(providerName: string, key: string, verified: boolean): void;
-  /** 从凭据文件删掉一家的 key,只按名字;key 的值不经过界面。 */
-  removeKey?(providerName: string): void;
-  /** 给配置里没有的模型推出配置(带出处);有它,服务器上多出来的模型就可选。 */
-  describeModel?(providerName: string, modelId: string): Promise<Inferred>;
-  /** 把模型写进配置。 */
-  addModel?(providerName: string, model: ModelConfig): void;
-  /** models.dev 目录里能直连的供应商;和 addProvider 都有时,供应商列表末尾多一行 Other provider…。 */
-  catalogProviders?(): Promise<CatalogListing>;
-  /** 把目录里选中的供应商写进配置。 */
-  addProvider?(name: string, provider: ProviderConfig): void;
   /** 切换到 供应商/模型;setDefault 为真时同时设为缺省。 */
   useModel(name: string, setDefault: boolean): void;
   /** 结束(成功或取消)。 */
@@ -78,8 +72,8 @@ export type LoginDeps = {
   height?(): number;
 };
 
-export const OTHER_PROVIDER = "Other provider…";
-export const REMOVE_KEY = "Remove a saved key…";
+const OTHER_PROVIDER = "Other provider…";
+const REMOVE_KEY = "Remove a saved key…";
 
 type Step =
   | { kind: "providers" | "models"; picker: ListPicker }
@@ -255,6 +249,27 @@ export class LoginDialog implements Component {
     }
   }
 
+  /** wrap 为 false 时上下键在首尾停住,用于破坏性动作的确认。 */
+  private picker(
+    title: string,
+    rows: PickRow[],
+    hint: string,
+    onPick: (row: PickRow) => void,
+    onCancel: () => void,
+    wrap = true,
+  ): ListPicker {
+    return new ListPicker(
+      title,
+      rows,
+      hint,
+      onPick,
+      onCancel,
+      () => this.deps.onChange(),
+      () => this.deps.height?.() ?? 24,
+      wrap,
+    );
+  }
+
   private providerStep(current?: string, providers = this.deps.providers()): Step {
     // 按行对象认出入口,配置里即使有同名供应商也不会混淆。
     const other: PickRow | undefined =
@@ -269,7 +284,7 @@ export class LoginDialog implements Component {
         : undefined;
     return {
       kind: "providers",
-      picker: new ListPicker(
+      picker: this.picker(
         `${c.bold(c.text("Set up a provider"))}${this.intro ? `  ${c.subtle(this.intro)}` : ""}`,
         [
           ...providers.map((p) => ({
@@ -296,8 +311,6 @@ export class LoginDialog implements Component {
           this.deps.onChange();
         },
         () => this.deps.onDone(),
-        () => this.deps.onChange(),
-        () => this.deps.height?.() ?? 24,
       ),
     };
   }
@@ -309,7 +322,7 @@ export class LoginDialog implements Component {
       this.deps.onChange();
     };
     const confirm = (name: string): Step => {
-      const picker: ListPicker = new ListPicker(
+      const picker: ListPicker = this.picker(
         `${c.bold(c.text(`Remove the saved key for ${name}?`))}`,
         [
           { label: "Keep key", current: true },
@@ -330,15 +343,13 @@ export class LoginDialog implements Component {
           }
         },
         back,
-        () => this.deps.onChange(),
-        () => this.deps.height?.() ?? 24,
         false,
       );
       return { kind: "providers", picker };
     };
     return {
       kind: "providers",
-      picker: new ListPicker(
+      picker: this.picker(
         c.bold(c.text("Remove a saved key")),
         saved.map((p) => ({ label: p.name, note: `${p.protocol}   key: credentials file` })),
         `${K.move} choose · ${K.enter} continue · ${K.esc} back`,
@@ -347,8 +358,6 @@ export class LoginDialog implements Component {
           this.deps.onChange();
         },
         back,
-        () => this.deps.onChange(),
-        () => this.deps.height?.() ?? 24,
       ),
     };
   }
@@ -553,12 +562,12 @@ export class LoginDialog implements Component {
     key?: string,
     inferred = new Map<string, ModelConfig>(),
   ): Step {
-    const picker = new ListPicker(
+    const picker = this.picker(
       title,
       rows,
       `${K.move} choose · ${K.enter} actions · ${K.esc} done`,
       (row) => {
-        const actions = new ListPicker(
+        const actions = this.picker(
           `${provider.name}/${row.label}`,
           modelUseRows(),
           `${K.move} choose · ${K.enter} apply · ${K.esc} back`,
@@ -582,15 +591,11 @@ export class LoginDialog implements Component {
             this.step = { kind: "models", picker };
             this.deps.onChange();
           },
-          () => this.deps.onChange(),
-          () => this.deps.height?.() ?? 24,
         );
         this.step = { kind: "models", picker: actions };
         this.deps.onChange();
       },
       () => this.deps.onDone(),
-      () => this.deps.onChange(),
-      () => this.deps.height?.() ?? 24,
     );
     return { kind: "models", picker };
   }

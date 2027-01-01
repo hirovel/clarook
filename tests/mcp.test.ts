@@ -23,16 +23,12 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { eventViewLines } from "../cli/inspector-events.js";
 import { LateTools } from "../cli/late-tools.js";
 import {
-  bridgedName,
   type ConnectOptions,
-  contentToResult,
   createMcpBridge,
   describeStatus,
   type McpEvent,
   type McpServerStatus,
   mcpEvent,
-  resourceToolName,
-  toolAllowed,
 } from "../cli/mcp/bridge.js";
 import type { JsonRpcMessage, McpClientOptions } from "../cli/mcp/client.js";
 import { McpClient } from "../cli/mcp/client.js";
@@ -54,6 +50,8 @@ import {
 import { McpOutcomeUnknownError, McpUnavailableError } from "../cli/mcp/errors.js";
 import { mcpLogin, mcpLogout } from "../cli/mcp/login.js";
 import { discover, loginMcp, McpAuthStore, mcpBearer, parseChallenge } from "../cli/mcp/oauth.js";
+import { contentToResult } from "../cli/mcp/results.js";
+import { bridgedName, resourceToolName, toolAllowed } from "../cli/mcp/tools.js";
 import { copySession } from "../cli/sessions.js";
 import { plainDisplayText } from "../cli/tui-format.js";
 import { Agent } from "../src/agent.js";

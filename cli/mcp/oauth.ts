@@ -816,7 +816,7 @@ export function mcpBearer(
   };
 }
 
-export const SIGN_IN_REQUIRED = "sign-in required";
+const SIGN_IN_REQUIRED = "sign-in required";
 const loginCommands = (name: string): string =>
   `Run /mcp login ${name} in Clarook, or: clarook mcp login ${name}`;
 /** 给用户看的登录提示;不含任何令牌内容。 */

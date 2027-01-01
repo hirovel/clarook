@@ -2,6 +2,12 @@
 // 走 OpenAI 兼容聊天补全的 logprobs 字段,所以 llama.cpp 服务与其他支持该字段的端点都可用。
 import type { Usage } from "../events.js";
 import type { ModelOperationResult, ModelOperationRun } from "../model.js";
+import {
+  classificationInput,
+  classificationQuestion,
+  rejectImages,
+  scoreLevels,
+} from "./classification.js";
 import { modelOperationRequest, jsonObject as object } from "./model-operation-http.js";
 import { chatCompletionUsage } from "./openai-chat.js";
 
@@ -15,22 +21,14 @@ type Question =
   | { name: string; type: "bool"; instructions: string; yes?: string; no?: string };
 
 function prepare(context: unknown): { state: string; questions: Question[] } {
-  const value = object(context);
-  const state = object(value?.state);
-  const raw = object(value?.questions);
-  if (!state || !raw) throw new Error("Classification requires JSON state and named questions.");
-  if (Array.isArray(value?.images) && value.images.length > 0)
-    throw new Error("This classifier does not accept images.");
+  const { state, questions: raw, images } = classificationInput(context);
+  rejectImages(images);
   const entries = Object.entries(raw);
   if (!entries.length || entries.length > 64)
     throw new Error("Classification requires between 1 and 64 questions.");
   const questions = entries.map(([name, item]): Question => {
-    const question = object(item);
-    const instructions = question?.instructions;
-    if (!name || typeof instructions !== "string" || !instructions.trim())
-      throw new Error("Each classification question requires a name and instructions.");
-    const criteria = question?.criteria;
-    if (question?.type === "bool") {
+    const { type, instructions, criteria } = classificationQuestion(name, item);
+    if (type === "bool") {
       const meanings = object(criteria) ?? {};
       if (Object.keys(meanings).some((key) => key !== "true" && key !== "false"))
         throw new Error("Boolean criteria must use true and false keys.");
@@ -42,7 +40,7 @@ function prepare(context: unknown): { state: string; questions: Question[] } {
         ...(typeof meanings.false === "string" && { no: meanings.false }),
       };
     }
-    if (question?.type === "choice") {
+    if (type === "choice") {
       const options = Object.entries(object(criteria) ?? {});
       if (
         options.length < 2 ||
@@ -52,15 +50,7 @@ function prepare(context: unknown): { state: string; questions: Question[] } {
         throw new Error(`A choice needs 2–${LETTERS.length} named criteria with descriptions.`);
       return { name, type: "choice", instructions, options: options as [string, string][] };
     }
-    if (
-      question?.type === "score" &&
-      Array.isArray(criteria) &&
-      criteria.length >= 2 &&
-      criteria.length <= 10 &&
-      criteria.every((label) => typeof label === "string" && label.trim())
-    )
-      return { name, type: "score", instructions, levels: criteria as string[] };
-    throw new Error("Expected a bool, choice, or score question. A score needs 2–10 levels.");
+    return { name, type: "score", instructions, levels: scoreLevels(type, criteria) };
   });
   return { state: JSON.stringify(state), questions };
 }

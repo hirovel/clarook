@@ -22,8 +22,8 @@ import {
 } from "./errors.js";
 import { type McpBearer, MORE_PERMISSION, signInHint } from "./oauth.js";
 
-export const MODERN_VERSION = "2026-07-28";
-export const LEGACY_VERSION = "2025-06-18";
+const MODERN_VERSION = "2026-07-28";
+const LEGACY_VERSION = "2025-06-18";
 const META_VERSION = "io.modelcontextprotocol/protocolVersion";
 const META_CAPS = "io.modelcontextprotocol/clientCapabilities";
 const META_INFO = "io.modelcontextprotocol/clientInfo";
@@ -168,17 +168,17 @@ export type McpCapabilities = {
   [key: string]: unknown;
 };
 
-export type McpResource = {
+type McpResource = {
   uri: string;
   name: string;
   [key: string]: unknown;
 };
-export type McpResourceTemplate = {
+type McpResourceTemplate = {
   uriTemplate: string;
   name: string;
   [key: string]: unknown;
 };
-export type McpResourceContent = {
+type McpResourceContent = {
   uri: string;
   mimeType?: string;
 } & ({ text: string } | { blob: string });

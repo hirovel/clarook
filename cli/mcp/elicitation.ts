@@ -44,7 +44,7 @@ const isNumber = (value: unknown): value is number =>
 const isTexts = (value: unknown): value is string[] => Array.isArray(value) && value.every(isText);
 
 /** 服务器写的文字:不带终端控制序列,看不见的格式字符写成转义。 */
-export const serverText = (text: string): string =>
+const serverText = (text: string): string =>
   visibleFormatChars(plainDisplayText(text).replace(/\t/g, " "));
 export const serverLine = (text: string): string => serverText(text).replace(/\s+/g, " ").trim();
 

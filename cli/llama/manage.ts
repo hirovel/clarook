@@ -1,7 +1,7 @@
 // /llama 与 clarook llama 共用的操作:列出、加载、卸载、下载。界面只负责选择与显示。
 import { formatBytes, type LlamaClient, type LlamaModel, type LlamaProgress } from "./client.js";
 
-export const stateLabel = (model: LlamaModel): string =>
+const stateLabel = (model: LlamaModel): string =>
   model.status.failed ? "failed" : model.status.value;
 
 export const modelLine = (model: LlamaModel): string =>
@@ -14,7 +14,7 @@ export const modelLine = (model: LlamaModel): string =>
     .filter(Boolean)
     .join(" · ");
 
-export const progressLine = (progress: LlamaProgress): string =>
+const progressLine = (progress: LlamaProgress): string =>
   [
     progress.message,
     progress.ratio !== undefined ? `${Math.round(progress.ratio * 100)}%` : "",

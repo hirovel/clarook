@@ -131,7 +131,8 @@ describe("SSE 读流", () => {
     expect(stalled).toBe(1);
     // 错误状态的正文同样可能只来响应头:它也受停滞计时约束,不无限等待。
     // 假 fetch 与真实实现一样:请求被撤销时让挂起的读取失败。
-    let aborted = false;
+    // 带凭据时正文先读完再换掉回显的凭据,走的是另一条读取路径,同样不能无限等待。
+    let aborted = 0;
     vi.stubGlobal(
       "fetch",
       async (_url: string, init: RequestInit) =>
@@ -139,7 +140,7 @@ describe("SSE 读流", () => {
           new ReadableStream({
             start(controller) {
               init.signal?.addEventListener("abort", () => {
-                aborted = true;
+                aborted++;
                 controller.error(init.signal?.reason);
               });
             },
@@ -148,13 +149,12 @@ describe("SSE 读流", () => {
         ),
     );
     try {
-      const rejected = postEvents("http://fixture", {
-        headers: {},
-        body: "{}",
-        stallTimeoutMs: 20,
-      });
-      await expect(collect(rejected.events)).rejects.toBeInstanceOf(StreamStall);
-      expect(aborted).toBe(true);
+      for (const headers of [{}, { authorization: "Bearer sk-test-FAKE1234567890" }]) {
+        aborted = 0;
+        const rejected = postEvents("http://fixture", { headers, body: "{}", stallTimeoutMs: 20 });
+        await expect(collect(rejected.events)).rejects.toBeInstanceOf(StreamStall);
+        expect(aborted).toBe(1);
+      }
     } finally {
       vi.unstubAllGlobals();
     }

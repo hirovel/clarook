@@ -201,10 +201,7 @@ export class ProviderRegistry {
           const { providerName, model, definition } = this.resolve(name);
           if (native(definition)) return undefined;
           return modelCacheFacts(
-            resolveModel(
-              { ...this.boot.config, providers: this.configProviders() },
-              `${providerName}/${model}`,
-            ),
+            this.resolveConfigured(`${providerName}/${model}`),
             this.cacheRetention,
           );
         } catch {
@@ -246,13 +243,7 @@ export class ProviderRegistry {
         const model = modelNames(p)[0] ?? "";
         const provider = native(p)
           ? this.createNative(p, model, key)
-          : createProvider(
-              resolveModel(
-                { ...boot.config, providers: this.configProviders() },
-                `${name}/${model}`,
-              ),
-              key,
-            );
+          : createProvider(this.resolveConfigured(`${name}/${model}`), key);
         return provider.listModels ? provider.listModels(signal) : [];
       },
       describeModel: async (name, model) => {
@@ -570,80 +561,9 @@ export class ProviderRegistry {
       }
     };
     valid();
-    let locator = selectedLocator;
-    let effort = request.effort;
-    let nextState: JsonValue | undefined;
-    let hasState = false;
-    let priorState: JsonValue | undefined;
-    if (virtual) {
-      locator = `${virtual.definition.provider}/${virtual.definition.id}`;
-      if (request.reason !== "direct") {
-        for (const [, event] of history(request.events).entries(true)) {
-          if (
-            event.type === "ext/event" &&
-            event.source === "model-router" &&
-            event.kind === "state" &&
-            event.payload.model === locator &&
-            Object.hasOwn(event.payload, "state")
-          ) {
-            priorState = losslessJsonSnapshot(event.payload.state, "Router state");
-            break;
-          }
-        }
-      }
-      const native = request.input.native;
-      const previous = request.reason === "direct" ? undefined : previousModel(request.events);
-      const { route } = virtual.definition;
-      const routeRequest: VirtualModelRouteRequest = {
-        messages: freezeJson(structuredClone(request.input.messages)),
-        selectedModel: locator,
-        reason: request.reason,
-        ...(effort !== undefined && { effort }),
-        ...(previous && { previous }),
-        ...(request.failed && { failed: freezeJson(structuredClone(request.failed)) }),
-        ...(priorState !== undefined && { state: freezeJson(priorState) }),
-        ...(native && {
-          nativeSource: freezeJson({
-            protocol: native.protocol,
-            provider: native.provider,
-            endpoint: native.endpoint,
-            model: native.model,
-          }),
-        }),
-        ...(request.signal && { signal: request.signal }),
-      };
-      Object.freeze(routeRequest);
-      // 路由不必配合signal;取消结束本地等待,迟到结果仍由Promise观察以免未处理拒绝。
-      let removeAbort: (() => void) | undefined;
-      const aborted = new Promise<never>((_, reject) => {
-        if (!request.signal) return;
-        const onAbort = () => reject(request.signal?.reason ?? new Error("Model routing aborted."));
-        request.signal.addEventListener("abort", onAbort, { once: true });
-        removeAbort = () => request.signal?.removeEventListener("abort", onAbort);
-      });
-      const result = await Promise.race([
-        Promise.resolve().then(() => {
-          valid();
-          return route(routeRequest);
-        }),
-        aborted,
-      ]).finally(() => removeAbort?.());
-      valid();
-      if (!result || typeof result !== "object" || typeof result.model !== "string")
-        throw new Error("Virtual model route must return a physical model locator.");
-      if (result.effort !== undefined && !EFFORT_LEVELS.includes(result.effort))
-        throw new Error("Virtual model route returned an invalid effort.");
-      locator = result.model;
-      effort = result.effort ?? effort;
-      if (
-        request.reason !== "direct" &&
-        Object.hasOwn(result, "state") &&
-        result.state !== undefined
-      ) {
-        nextState = losslessJsonSnapshot(result.state, "Router state");
-        hasState = !isDeepStrictEqual(priorState, nextState);
-      }
-    }
+    const routed = virtual && (await this.route(virtual.definition, request, valid));
+    const locator = routed?.model ?? selectedLocator;
+    const effort = routed?.effort ?? request.effort;
     // 路由目标只接受目录项;普通显式选择保留既有的远端模型推导。
     const slash = locator.indexOf("/");
     if (virtual && (slash <= 0 || !locator.slice(slash + 1) || this.virtualDefinition(locator)))
@@ -661,7 +581,7 @@ export class ProviderRegistry {
     valid();
     const effectiveEffort =
       effort === undefined ? undefined : clampEffort(effort, prepared.effortLevels);
-    if (hasState)
+    if (routed?.state !== undefined)
       log?.append({
         type: "ext/event",
         at: now(),
@@ -669,13 +589,89 @@ export class ProviderRegistry {
         kind: "state",
         payload: {
           model: `${virtual?.definition.provider}/${virtual?.definition.id}`,
-          state: nextState,
+          state: routed.state,
         },
       });
     return {
       ...prepared,
       ...(effectiveEffort !== undefined && { effort: effectiveEffort }),
       ...(virtual && { selectedModel: `${virtual.definition.provider}/${virtual.definition.id}` }),
+    };
+  }
+
+  /** 问虚拟模型这次用哪个实际模型。state 只在路由给了新值时才有。 */
+  private async route(
+    definition: VirtualModelDefinition,
+    request: ModelResolveRequest,
+    valid: () => void,
+  ): Promise<{ model: string; effort?: EffortLevel; state?: JsonValue }> {
+    const { provider, id, route } = definition;
+    const locator = `${provider}/${id}`;
+    let priorState: JsonValue | undefined;
+    if (request.reason !== "direct") {
+      for (const [, event] of history(request.events).entries(true)) {
+        if (
+          event.type === "ext/event" &&
+          event.source === "model-router" &&
+          event.kind === "state" &&
+          event.payload.model === locator &&
+          Object.hasOwn(event.payload, "state")
+        ) {
+          priorState = losslessJsonSnapshot(event.payload.state, "Router state");
+          break;
+        }
+      }
+    }
+    const native = request.input.native;
+    const previous = request.reason === "direct" ? undefined : previousModel(request.events);
+    const routeRequest: VirtualModelRouteRequest = {
+      messages: freezeJson(structuredClone(request.input.messages)),
+      selectedModel: locator,
+      reason: request.reason,
+      ...(request.effort !== undefined && { effort: request.effort }),
+      ...(previous && { previous }),
+      ...(request.failed && { failed: freezeJson(structuredClone(request.failed)) }),
+      ...(priorState !== undefined && { state: freezeJson(priorState) }),
+      ...(native && {
+        nativeSource: freezeJson({
+          protocol: native.protocol,
+          provider: native.provider,
+          endpoint: native.endpoint,
+          model: native.model,
+        }),
+      }),
+      ...(request.signal && { signal: request.signal }),
+    };
+    Object.freeze(routeRequest);
+    // 路由不必配合signal;取消结束本地等待,迟到结果仍由Promise观察以免未处理拒绝。
+    let removeAbort: (() => void) | undefined;
+    const aborted = new Promise<never>((_, reject) => {
+      if (!request.signal) return;
+      const onAbort = () => reject(request.signal?.reason ?? new Error("Model routing aborted."));
+      request.signal.addEventListener("abort", onAbort, { once: true });
+      removeAbort = () => request.signal?.removeEventListener("abort", onAbort);
+    });
+    const result = await Promise.race([
+      Promise.resolve().then(() => {
+        valid();
+        return route(routeRequest);
+      }),
+      aborted,
+    ]).finally(() => removeAbort?.());
+    valid();
+    if (!result || typeof result !== "object" || typeof result.model !== "string")
+      throw new Error("Virtual model route must return a physical model locator.");
+    if (result.effort !== undefined && !EFFORT_LEVELS.includes(result.effort))
+      throw new Error("Virtual model route returned an invalid effort.");
+    const keepsState = request.reason !== "direct" && Object.hasOwn(result, "state");
+    const state =
+      keepsState && result.state !== undefined
+        ? losslessJsonSnapshot(result.state, "Router state")
+        : undefined;
+    return {
+      model: result.model,
+      ...(result.effort !== undefined && { effort: result.effort }),
+      ...(state !== undefined && !isDeepStrictEqual(priorState, state) && { state }),
     };
   }
 
@@ -895,6 +891,11 @@ export class ProviderRegistry {
     return providers;
   }
 
+  /** 按配置与扩展登记合起来的供应商表解析一个模型。 */
+  private resolveConfigured(locator: string) {
+    return resolveModel({ ...this.boot.config, providers: this.configProviders() }, locator);
+  }
+
   private resolve(name: string) {
     this.assertActive();
     const slash = name.indexOf("/");
@@ -908,7 +909,7 @@ export class ProviderRegistry {
       if (p.models.includes(name))
         return { providerName: p.name, model: name, definition: this.definition(p.name) };
     }
-    const resolved = resolveModel({ ...this.boot.config, providers: this.configProviders() }, name);
+    const resolved = this.resolveConfigured(name);
     return {
       providerName: resolved.providerName,
       model: resolved.model,
@@ -924,10 +925,7 @@ export class ProviderRegistry {
     }
     const { providerName, model, definition } = this.resolve(name);
     if (native(definition)) return this.nativeMetadata(providerName, model, definition);
-    const resolved = resolveModel(
-      { ...this.boot.config, providers: this.configProviders() },
-      `${providerName}/${model}`,
-    );
+    const resolved = this.resolveConfigured(`${providerName}/${model}`);
     // 配置里没写价格时用模型目录的,与选模型时的来源链一致;否则费用估算会一直报缺价格。
     const price = resolved.price ?? this.boot.settings.priceFor?.(`${providerName}/${model}`);
     return {

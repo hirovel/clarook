@@ -7,7 +7,6 @@ import { EventLog } from "../../src/log.js";
 import { inside } from "../tools/fs.js";
 import { plainDisplayText } from "../tui-format.js";
 import { visibleWidth } from "../ui/index.js";
-import { toolAllowed } from "./bridge.js";
 import {
   loadMcpServers,
   type McpServerConfig,
@@ -20,6 +19,7 @@ import {
 import { McpConnections } from "./connections.js";
 import { McpAuthStore, mcpAuthPath } from "./oauth.js";
 import { updateProjectMcpServers } from "./policy.js";
+import { toolAllowed } from "./tools.js";
 
 type Servers = Record<string, unknown>;
 type ServerInput = {

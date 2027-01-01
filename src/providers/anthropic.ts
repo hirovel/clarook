@@ -19,10 +19,9 @@ import { contentText } from "../tool-result.js";
 import { parseToolArgs } from "../tools.js";
 import { ANTHROPIC_CALL_ID, madeBy, wireCallId } from "./call-id.js";
 import { ProviderError } from "./errors.js";
-import { fetchModelIds, postEvents, requestBody } from "./http.js";
-import { mergeRetry, type RetryOptions, withRetry } from "./retry.js";
-import { streamError } from "./sse.js";
-import { withStreamAttempt } from "./stream.js";
+import { fetchModelIds, requestBody } from "./http.js";
+import type { RetryOptions } from "./retry.js";
+import { streamTurn } from "./stream.js";
 
 /** 流式事件的最小类型,只声明用到的字段。 */
 export type AnthropicEvent =
@@ -72,7 +71,7 @@ export type AnthropicEvent =
   | { type: "error"; error: { type: string; message: string } };
 
 /** 模型的思考块,签名绑定前缀,回传时一字不能改。 */
-export type ThinkingBlock =
+type ThinkingBlock =
   | { type: "thinking"; thinking: string; signature: string }
   | { type: "redacted_thinking"; data: string };
 
@@ -679,85 +678,41 @@ export function anthropic(opts: AnthropicOptions): Provider {
       return toAnthropicWire(messagesOf(input), { model: opts.model }).map;
     },
     listModels: (signal) => fetchModelIds(`${baseUrl}/v1/models`, headers, signal),
-    async complete(
-      input: PreparedInput,
-      tools: ToolDef[],
-      {
-        onStream,
-        signal,
-        onRetry,
-        onRaw,
-        onRequest,
-        record,
-        effort,
-        maxTokens,
-        purpose,
-        maxRetries,
-        superseded,
-        rewrite,
-        onResponse,
-      } = {},
-    ) {
-      const body = requestBody(
-        wire(input, tools, {
-          ...(purpose && { purpose }),
-          ...(effort && { effort }),
-          ...(maxTokens !== undefined && { maxTokens }),
-        }),
-      );
-
-      return withRetry(
-        () =>
-          withStreamAttempt(onStream, signal, async (emit) => {
-            const acc = newAnthropicAcc();
-            const stream = postEvents(`${baseUrl}/v1/messages`, {
-              headers,
-              body,
-              signal,
-              record,
-              onRequest,
-              onRaw,
-              stallTimeoutMs: opts.stallTimeoutMs,
-              rewrite,
-              onResponse,
-              complete: () => acc.stopped === true,
-            });
-            let turn: AssistantTurn;
-            try {
-              for await (const ev of stream.events) {
-                feedAnthropicEvent(acc, ev as AnthropicEvent, emit);
-              }
-              if (acc.error) {
+    async complete(input, tools, options = {}) {
+      return streamTurn(
+        {
+          url: `${baseUrl}/v1/messages`,
+          headers,
+          body: requestBody(wire(input, tools, options)),
+          retry: opts.retry,
+          stallTimeoutMs: opts.stallTimeoutMs,
+        },
+        options,
+        (post, emit) => {
+          const acc = newAnthropicAcc();
+          return {
+            stream: post(() => acc.stopped === true),
+            feed: (event) => feedAnthropicEvent(acc, event as AnthropicEvent, emit),
+            finish(aborted) {
+              if (!aborted && acc.error) {
                 // HTTP 200 之后流内报错(如 overloaded_error):整次重来。
                 throw new ProviderError(`provider stream error: ${acc.error}`, {
                   retryable: /overloaded|api_error|rate_limit|timeout/i.test(acc.error),
                   body: acc.error,
                 });
               }
-              turn = finishAnthropicAcc(acc, Boolean(signal?.aborted), opts.model, { mode });
-            } catch (err) {
-              if (signal?.aborted) turn = finishAnthropicAcc(acc, true, opts.model, { mode });
-              else throw streamError(err, anthropicUsage(acc), headers);
-            } finally {
-              await stream.saved();
-            }
-            if (turn.stopReason !== "aborted") {
-              for (const [index, slot] of acc.blocks) {
-                emit?.({
-                  type: "tool/end",
-                  index,
-                  id: slot.id,
-                  name: slot.name,
-                  input: slot.argsJson,
-                });
-              }
-            }
-            // 录制和最后一次展示回调都可能取消;交付前再判定,正常完成不重复解析。
-            if (signal?.aborted && turn.stopReason !== "aborted")
-              turn = finishAnthropicAcc(acc, true, opts.model, { mode });
-            return turn;
-          }),
-        mergeRetry(opts.retry, { signal, onRetry, maxRetries, superseded }),
+              return finishAnthropicAcc(acc, aborted, opts.model, { mode });
+            },
+            usage: () => anthropicUsage(acc),
+            calls: () =>
+              [...acc.blocks].map(([index, { id, name, argsJson }]) => ({
+                index,
+                id,
+                name,
+                input: argsJson,
+              })),
+          };
+        },
       );
     },
   };

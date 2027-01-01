@@ -45,15 +45,19 @@ const send = (url: string, init: RequestInit) =>
       ),
   );
 
+/** 读正文时的停滞计时:多久没有字节算停滞,停滞时撤销底层请求。 */
+type Stall = Pick<SseOptions, "stallTimeoutMs" | "onStall">;
+
 export async function recordedFetch(
   url: string,
   init: RequestInit & { headers?: Record<string, string> },
   record?: HttpRecorder,
+  stall?: Stall,
 ): Promise<{ response: Response; saved: Promise<void>; done(): void }> {
   sendableHeaders(init.headers ?? {});
   if (!record)
     return {
-      response: await withoutCredentials(await send(url, init), init),
+      response: await withoutCredentials(await send(url, init), init, stall),
       saved: Promise.resolve(),
       done() {},
     };
@@ -83,7 +87,7 @@ export async function recordedFetch(
   };
   try {
     init.signal?.throwIfAborted();
-    const res = await withoutCredentials(await send(url, init), init);
+    const res = await withoutCredentials(await send(url, init), init, stall);
     capture.response(res.status, res.headers.get("content-type") ?? "");
     if (!res.body) {
       end("complete");
@@ -141,17 +145,26 @@ export async function recordedFetch(
 /**
  * 失败响应的正文里出现本次请求发出的凭据时换成占位:有的端点在报错里回显请求头,
  * 正文随后会进错误信息、会话日志、线路记录与导出页面。成功的流不动。
+ * 正文在这里就要读完,所以停滞计时也在这里起作用。
  */
-export async function withoutCredentials(res: Response, init: RequestInit): Promise<Response> {
+export async function withoutCredentials(
+  res: Response,
+  init: RequestInit,
+  stall?: Stall,
+): Promise<Response> {
   if (res.ok) return res;
   const headers = Object.fromEntries(new Headers(init.headers));
   if (!Object.keys(headers).some((name) => CREDENTIAL_HEADER.test(name))) return res;
-  return new Response(redactCredentials(await res.text(), headers), {
+  return new Response(redactCredentials(await bodyText(res, stall), headers), {
     status: res.status,
     statusText: res.statusText,
     headers: res.headers,
   });
 }
+
+/** 读完正文;没有正文时是空串。 */
+export const bodyText = async (res: Response, stall?: Stall): Promise<string> =>
+  res.body ? readTextBody(res.body as AsyncIterable<Uint8Array>, stall) : "";
 
 /** 非 2xx 响应连同正文与 retry-after 归一成 ProviderError。 */
 export function responseError(res: Response, text: string): ProviderError {
@@ -276,15 +289,12 @@ export function postEvents(
       url,
       { method: "POST", headers, body, signal: ac.signal },
       request.record,
+      stall,
     );
     saved = captured.saved;
     const res = captured.response;
     reportResponse(url, res, request.onResponse);
-    if (!res.ok || !res.body)
-      throw responseError(
-        res,
-        res.body ? await readTextBody(res.body as AsyncIterable<Uint8Array>, stall) : "",
-      );
+    if (!res.ok || !res.body) throw responseError(res, await bodyText(res, stall));
     try {
       yield* sseEvents(res.body as AsyncIterable<Uint8Array>, {
         ...stall,

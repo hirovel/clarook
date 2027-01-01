@@ -25,29 +25,29 @@ import { parseToolArgs } from "../tools.js";
 import { madeBy, RESPONSES_CALL_ID, wireCallId } from "./call-id.js";
 import { ProviderError } from "./errors.js";
 import {
+  bodyText,
   fetchModelIds,
   linkedAbort,
-  postEvents,
   recordedFetch,
   reportResponse,
   requestBody,
   responseError,
   rewrittenRequest,
 } from "./http.js";
-import { ResponsesSocket, SocketTransportError } from "./responses-socket.js";
+import { ResponsesChannel } from "./responses-channel.js";
 import { mergeRetry, type RetryOptions, withRetry } from "./retry.js";
-import { readTextBody, streamError } from "./sse.js";
-import { withStreamAttempt } from "./stream.js";
+import { streamError } from "./sse.js";
+import { streamTurn } from "./stream.js";
 
 /** 回传的推理项。id 与 encrypted_content 都原样带回;summary 只是给人看的。 */
-export type ReasoningItem = {
+type ReasoningItem = {
   id: string;
   summary: { type: "summary_text"; text: string }[];
   encrypted_content?: string;
 };
 
 /** 存进 assistant/message.opaque 的形态。带模型名:推理项只在同模型族内有效。 */
-export type OpenAIReasoningOpaque = {
+type OpenAIReasoningOpaque = {
   kind: "openai-reasoning";
   model: string;
   items: ReasoningItem[];
@@ -317,7 +317,7 @@ export function feedResponsesEvent(
 }
 
 /** 已累积的推理摘要(给人看的那份)。 */
-export function summaryText(acc: ResponsesAcc): string {
+function summaryText(acc: ResponsesAcc): string {
   return [...acc.items.entries()]
     .sort(([a], [b]) => a - b)
     .filter(([, it]) => it.type === "reasoning")
@@ -468,7 +468,7 @@ export function toResponsesInput(
   return { instructions, input, map };
 }
 
-export type ReasoningSummary = "auto" | "concise" | "detailed";
+type ReasoningSummary = "auto" | "concise" | "detailed";
 
 export type OpenAIResponsesOptions = {
   /** false:模型不收图片,每次请求把图片换成占位文字;缺省照发。 */
@@ -498,29 +498,7 @@ export type OpenAIResponsesOptions = {
   websocketConnectTimeoutMs?: number;
 };
 
-export type ResponsesTransport = "sse" | "websocket" | "websocket-cached" | "auto";
-
-/** 连接内续接的依据:上一次发出的完整请求、它的响应 id、该回答再投影成的输入项。 */
-type Continuation = { rest: string; input: unknown[]; responseId: string; items: unknown[] };
-
-/** 请求体除输入与续接字段之外的部分;两次请求在这部分相同才可以续接。 */
-function requestRest(request: Record<string, unknown>): string {
-  const { input: _input, previous_response_id: _previous, ...rest } = request;
-  return JSON.stringify(rest);
-}
-
-/** 新输入以"上次输入加上次回答"为前缀时,返回新增的那一段;否则 undefined。 */
-function continuationDelta(
-  request: Record<string, unknown>,
-  previous: Continuation,
-): unknown[] | undefined {
-  if (requestRest(request) !== previous.rest || !Array.isArray(request.input)) return undefined;
-  const baseline = [...previous.input, ...previous.items];
-  if (request.input.length < baseline.length) return undefined;
-  for (let index = 0; index < baseline.length; index++)
-    if (JSON.stringify(request.input[index]) !== JSON.stringify(baseline[index])) return undefined;
-  return request.input.slice(baseline.length);
-}
+type ResponsesTransport = "sse" | "websocket" | "websocket-cached" | "auto";
 
 export const OPENAI_RESPONSES_FIELDS: FieldTable = {
   protocol: "openai-responses",
@@ -598,6 +576,21 @@ export function openaiResponses(opts: OpenAIResponsesOptions): Provider {
         }
       : body;
   };
+  /** 回答再投影成的输入项,与下一次请求里的那一段相同。 */
+  const turnItems = ({ text, toolCalls, opaque }: AssistantTurn) =>
+    toResponsesInput(
+      [
+        {
+          role: "assistant",
+          content: text,
+          toolCalls,
+          model: opts.model,
+          ...(opts.providerName && { provider: opts.providerName }),
+          ...(opaque !== undefined && { opaque }),
+        },
+      ],
+      { model: opts.model, ...(opts.providerName && { provider: opts.providerName }) },
+    ).input;
   const compactWire = (input: PreparedInput) => ({
     model: opts.model,
     input: prepare(input).input,
@@ -667,17 +660,14 @@ export function openaiResponses(opts: OpenAIResponsesOptions): Provider {
     return request;
   };
   const transport = opts.transport ?? "sse";
-  const socket =
+  const channel =
     transport === "sse"
       ? undefined
-      : new ResponsesSocket(
-          `${baseUrl.replace(/^http/, "ws")}/responses`,
+      : new ResponsesChannel(
+          `${baseUrl}/responses`,
+          transport,
           opts.websocketConnectTimeoutMs ?? 15_000,
         );
-  const continues = transport === "websocket-cached" || transport === "auto";
-  /** auto 回落之后,这个适配器实例不再尝试 WebSocket。 */
-  let sseOnly = false;
-  let continuation: Continuation | undefined;
   return {
     model: opts.model,
     nativeSource: Object.freeze(source),
@@ -694,6 +684,10 @@ export function openaiResponses(opts: OpenAIResponsesOptions): Provider {
       return withRetry(
         async () => {
           const ac = linkedAbort(signal);
+          const stall = {
+            ...(opts.stallTimeoutMs !== undefined && { stallTimeoutMs: opts.stallTimeoutMs }),
+            onStall: () => ac.abort(),
+          };
           let saved: Promise<void> | undefined;
           try {
             const url = `${baseUrl}/responses/compact`;
@@ -703,16 +697,12 @@ export function openaiResponses(opts: OpenAIResponsesOptions): Provider {
               url,
               { method: "POST", headers: sent.headers, body: sent.body, signal: ac.signal },
               record,
+              stall,
             );
             reportResponse(url, captured.response, onResponse);
             saved = captured.saved;
             const res = captured.response;
-            const text = res.body
-              ? await readTextBody(res.body as AsyncIterable<Uint8Array>, {
-                  ...(opts.stallTimeoutMs !== undefined && { stallTimeoutMs: opts.stallTimeoutMs }),
-                  onStall: () => ac.abort(),
-                })
-              : "";
+            const text = await bodyText(res, stall);
             if (!res.ok) throw responseError(res, text);
             let result: { output?: unknown; usage?: ResponsesUsage } & Record<string, unknown>;
             try {
@@ -757,216 +747,58 @@ export function openaiResponses(opts: OpenAIResponsesOptions): Provider {
         mergeRetry(opts.retry, { signal, onRetry }),
       );
     },
-    async complete(
-      input,
-      tools,
-      {
-        onStream,
-        signal,
-        onRetry,
-        onRaw,
-        onRequest,
-        record,
-        effort,
-        maxTokens,
-        purpose,
-        maxRetries,
-        superseded,
-        rewrite,
-        onResponse,
-      } = {},
-    ) {
-      const body = requestBody(
-        wire(input, tools, {
-          ...(purpose && { purpose }),
-          ...(effort && { effort }),
-          ...(maxTokens !== undefined && { maxTokens }),
-        }),
-      );
-      return withRetry(
-        () =>
-          withStreamAttempt(onStream, signal, async (emit) => {
-            let acc = newResponsesAcc();
-            const overHttp = () =>
-              postEvents(`${baseUrl}/responses`, {
-                headers,
-                body,
-                signal,
-                record,
-                onRequest,
-                onRaw,
-                stallTimeoutMs: opts.stallTimeoutMs,
-                rewrite,
-                onResponse,
-                complete: () => acc.status !== undefined,
+    async complete(input, tools, options = {}) {
+      const request = {
+        url: `${baseUrl}/responses`,
+        headers,
+        body: requestBody(wire(input, tools, options)),
+        retry: opts.retry,
+        stallTimeoutMs: opts.stallTimeoutMs,
+      };
+      // 摘要与带原生窗口的请求不是会话的下一步,不参与续接。
+      const chained = !options.purpose && !input.native;
+      return streamTurn(request, options, (post, emit) => {
+        const acc = newResponsesAcc();
+        const overHttp = () => post(() => acc.status !== undefined);
+        const viaSocket = channel?.open(
+          { ...request, chained },
+          options,
+          overHttp,
+          () => acc.items.size === 0,
+        );
+        return {
+          stream: viaSocket ?? overHttp(),
+          feed: (event) => feedResponsesEvent(acc, event as ResponsesEvent, emit),
+          finish(aborted) {
+            if (!aborted && acc.error) {
+              throw new ProviderError(`provider stream error: ${acc.error}`, {
+                retryable: /rate_limit|server_error|overloaded/i.test(acc.error),
               });
-            // 摘要与带原生窗口的请求不是会话的下一步,不参与续接。
-            const chained = continues && !purpose && !input.native;
-            let allowDelta = true;
-            let reconnected = false;
-            let sentFull: Record<string, unknown> | undefined;
-            const overSocket = (connection: ResponsesSocket) => {
-              let inner: ReturnType<ResponsesSocket["request"]> | undefined;
-              const state = { delta: false, saved: () => inner?.saved() ?? Promise.resolve() };
-              async function* events(): AsyncGenerator<unknown> {
-                const sent = await rewrittenRequest(
-                  `${baseUrl}/responses`,
-                  headers,
-                  body,
-                  rewrite,
-                  signal,
-                );
-                // stream 在 WebSocket 上是隐含的,background 不受支持;两者都不发。
-                const {
-                  stream: _stream,
-                  background: _background,
-                  ...full
-                } = JSON.parse(sent.body) as Record<string, unknown>;
-                sentFull = full;
-                // 续接只在同一条连接上有效:连接换过,服务端的缓存就没有了。
-                const delta =
-                  chained && allowDelta && continuation && connection.reusable
-                    ? continuationDelta(full, continuation)
-                    : undefined;
-                if (!delta) continuation = undefined;
-                state.delta = delta !== undefined;
-                const payload = JSON.stringify({
-                  type: "response.create",
-                  ...full,
-                  ...(delta &&
-                    continuation && {
-                      previous_response_id: continuation.responseId,
-                      input: delta,
-                    }),
-                });
-                // 续接依据只用一次:这次成功后重新记下,失败则下一次发完整输入。
-                continuation = undefined;
-                onRequest?.(payload);
-                inner = connection.request(sent.headers, payload, {
-                  signal,
-                  stallTimeoutMs: opts.stallTimeoutMs,
-                  onRaw,
-                  record,
-                });
-                yield* inner.events;
-              }
-              return { events: events(), saved: state.saved, state };
-            };
-            let stream: { events: AsyncGenerator<unknown>; saved(): Promise<void> } = overHttp();
-            let turn: AssistantTurn;
-            try {
-              for (;;) {
-                acc = newResponsesAcc();
-                const viaSocket = socket && !sseOnly ? overSocket(socket) : undefined;
-                stream = viaSocket ?? overHttp();
-                let again = false;
-                try {
-                  for await (const ev of stream.events) {
-                    const failed =
-                      viaSocket && acc.items.size === 0 && (ev as ResponsesEvent).type === "error"
-                        ? ((ev as { error?: { code?: unknown } }).error?.code ?? undefined)
-                        : undefined;
-                    // 连接内缓存没有上一次响应:改发完整输入。连接到了时限:换一条重发。各只一次。
-                    if (failed === "previous_response_not_found" && viaSocket?.state.delta) {
-                      allowDelta = false;
-                      again = true;
-                      break;
-                    }
-                    if (failed === "websocket_connection_limit_reached" && !reconnected) {
-                      reconnected = true;
-                      again = true;
-                      break;
-                    }
-                    feedResponsesEvent(acc, ev as ResponsesEvent, emit);
-                  }
-                } catch (err) {
-                  // auto 只在服务端开始应答之前回落;开始之后的失败不能悄悄换传输重来。
-                  if (
-                    viaSocket &&
-                    transport === "auto" &&
-                    err instanceof SocketTransportError &&
-                    err.beforeEvents &&
-                    !signal?.aborted
-                  ) {
-                    sseOnly = true;
-                    continuation = undefined;
-                    again = true;
-                  } else throw err;
-                }
-                if (!again) break;
-                continuation = undefined;
-                socket?.drop();
-                await stream.saved();
-              }
-              if (acc.error) {
-                throw new ProviderError(`provider stream error: ${acc.error}`, {
-                  retryable: /rate_limit|server_error|overloaded/i.test(acc.error),
-                });
-              }
-              if (!acc.status) {
-                throw new ProviderError("stream ended without response.completed", {
-                  retryable: true,
-                });
-              }
-              turn = finishResponsesAcc(acc, Boolean(signal?.aborted), opts.model);
-            } catch (err) {
-              if (signal?.aborted) turn = finishResponsesAcc(acc, true, opts.model);
-              else throw streamError(err, acc.usage, headers);
-            } finally {
-              await stream.saved();
             }
-            if (turn.stopReason !== "aborted") {
-              for (const [index, slot] of acc.items) {
-                if (slot.type === "function_call")
-                  emit?.({
-                    type: "tool/end",
-                    index,
-                    id: slot.callId || slot.id,
-                    name: slot.name,
-                    input: slot.argsJson,
-                  });
-              }
+            if (!aborted && !acc.status) {
+              throw new ProviderError("stream ended without response.completed", {
+                retryable: true,
+              });
             }
-            // 录制和最后一次展示回调都可能取消;交付前再判定,正常完成不重复解析。
-            if (signal?.aborted && turn.stopReason !== "aborted")
-              turn = finishResponsesAcc(acc, true, opts.model);
-            // 这次回答按同一投影函数转成输入项:下一次请求以它为前缀时才续接。
-            const responseId = acc.extras.id;
-            continuation =
-              chained &&
-              socket &&
-              !sseOnly &&
-              sentFull &&
-              Array.isArray(sentFull.input) &&
-              typeof responseId === "string" &&
-              turn.stopReason !== "aborted" &&
-              turn.stopReason !== "length"
-                ? {
-                    rest: requestRest(sentFull),
-                    input: sentFull.input,
-                    responseId,
-                    items: toResponsesInput(
-                      [
-                        {
-                          role: "assistant",
-                          content: turn.text,
-                          toolCalls: turn.toolCalls,
-                          model: opts.model,
-                          ...(opts.providerName && { provider: opts.providerName }),
-                          ...(turn.opaque !== undefined && { opaque: turn.opaque }),
-                        },
-                      ],
-                      {
-                        model: opts.model,
-                        ...(opts.providerName && { provider: opts.providerName }),
-                      },
-                    ).input,
-                  }
-                : undefined;
-            return turn;
-          }),
-        mergeRetry(opts.retry, { signal, onRetry, maxRetries, superseded }),
-      );
+            return finishResponsesAcc(acc, aborted, opts.model);
+          },
+          usage: () => acc.usage,
+          calls: () =>
+            [...acc.items].flatMap(([index, it]) =>
+              it.type === "function_call"
+                ? [{ index, id: it.callId || it.id, name: it.name, input: it.argsJson }]
+                : [],
+            ),
+          // 这次回答按同一投影函数转成输入项:下一次请求以它为前缀时才续接。
+          delivered: (turn) =>
+            viaSocket?.remember(
+              acc.extras.id,
+              turn.stopReason === "aborted" || turn.stopReason === "length"
+                ? undefined
+                : () => turnItems(turn),
+            ),
+        };
+      });
     },
   };
 }

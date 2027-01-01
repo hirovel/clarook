@@ -2,8 +2,8 @@
 import { DECISIONS_MODEL } from "../cost.js";
 import type { Usage } from "../events.js";
 import { type ImageInput, imageDataUrl } from "../images.js";
-
 import type { ModelOperationRun } from "../model.js";
+import { classificationInput, classificationQuestion, scoreLevels } from "./classification.js";
 import {
   count,
   modelOperationRequest,
@@ -26,19 +26,12 @@ function stringMap(value: unknown, min: number, max: number) {
 }
 
 function prepareDecisions(context: unknown) {
-  const value = object(context);
-  const state = object(value?.state);
-  const questions = object(value?.questions);
-  if (!state || !questions)
-    throw new Error("Classification requires JSON state and named questions.");
+  const { state, questions, images } = classificationInput(context);
   const entries = Object.entries(questions);
   if (!entries.length || entries.length > 400)
     throw new Error("Classification requires between 1 and 400 questions.");
   const wireQuestions = entries.map(([name, raw]) => {
-    const question = object(raw);
-    if (!name || typeof question?.instructions !== "string" || !question.instructions.trim())
-      throw new Error("Each classification question requires a name and instructions.");
-    const { type, instructions, criteria } = question;
+    const { type, instructions, criteria } = classificationQuestion(name, raw);
     if (type === "bool") {
       const meanings = criteria === undefined ? [] : stringMap(criteria, 1, 2);
       if (meanings.some(([key]) => key !== "true" && key !== "false"))
@@ -62,22 +55,9 @@ function prepareDecisions(context: unknown) {
           description,
         })),
       } as const;
-    if (
-      type === "score" &&
-      Array.isArray(criteria) &&
-      criteria.length >= 2 &&
-      criteria.length <= 10 &&
-      criteria.every((label) => typeof label === "string" && label.trim())
-    )
-      return {
-        name,
-        type,
-        instructions,
-        levels: (criteria as string[]).map((label) => ({ label })),
-      } as const;
-    throw new Error("Expected a bool, choice, or score question. A score needs 2–10 levels.");
+    const levels = scoreLevels(type, criteria).map((label) => ({ label }));
+    return { name, type: "score", instructions, levels } as const;
   });
-  const images = value?.images;
   if (images !== undefined && (!Array.isArray(images) || images.length > 128))
     throw new Error("Classification accepts up to 128 inline images.");
   const parts = (images ?? []).map((raw: unknown) => {

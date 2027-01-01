@@ -2,6 +2,7 @@
 // 线路上 bool 题叫 noul,答案里的概率字段也叫 noul;对外仍是 bool。
 import type { Usage } from "../events.js";
 import type { ModelOperationRun } from "../model.js";
+import { classificationInput, rejectImages } from "./classification.js";
 import { modelOperationRequest, jsonObject as object } from "./model-operation-http.js";
 
 const number = (value: unknown, what: string): number => {
@@ -53,13 +54,10 @@ export function systemOneClassifier(options: {
 }): (context: unknown) => ModelOperationRun {
   const url = `${options.baseUrl.replace(/\/+$/, "")}/systemone`;
   return (context) => {
-    const value = object(context);
-    const state = object(value?.state);
-    const questions = object(value?.questions);
-    if (!state || !questions || !Object.keys(questions).length)
+    const { state, questions, images } = classificationInput(context);
+    if (!Object.keys(questions).length)
       throw new Error("Classification requires JSON state and named questions.");
-    if (Array.isArray(value?.images) && value.images.length > 0)
-      throw new Error("This classifier does not accept images.");
+    rejectImages(images);
     for (const [name, question] of Object.entries(questions)) {
       const type = object(question)?.type;
       if (type !== "bool" && type !== "choice" && type !== "score")

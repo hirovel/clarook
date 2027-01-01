@@ -174,7 +174,6 @@ export async function llamaCommand(ctx: TuiContext, arg: string): Promise<void> 
             "Download model",
             "Search words, or an exact owner/repository[:quant]",
           )) ?? undefined;
-        if (pendingDownload === undefined) continue;
         continue;
       }
       const model = models.find(({ id }) => id === picked.row.label);
