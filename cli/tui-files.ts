@@ -135,7 +135,7 @@ function summary(record: RestoreRecord, cwd: string, undo: boolean): string {
 }
 
 /** 对话没变时把说明放进空输入框;草稿不空就只显示说明,不覆盖。 */
-export function offerNote(ctx: TuiContext, record: RestoreRecord, lead: string): void {
+function offerNote(ctx: TuiContext, record: RestoreRecord, lead: string): void {
   const paths = record.files
     .filter((file) => file.action !== "skipped")
     .map((file) => shownPath(file.path, ctx.cwd));
@@ -282,10 +282,12 @@ async function undoLastRestore(ctx: TuiContext): Promise<void> {
 
 const NOT_LISTED = "Changes made by shell commands are not listed";
 
+const NO_HISTORY = "This session is not saved to disk, so there is no file history.";
+
 /** /files:本路线的写入按用户消息分组,最新在前;选一组恢复到它之前,或撤销上一次恢复。 */
 export async function filesCommand(ctx: TuiContext): Promise<void> {
   if (!ctx.log.recording) {
-    ctx.note(said("This session is not saved to disk, so there is no file history."));
+    ctx.note(said(NO_HISTORY));
     return;
   }
   const events = ctx.log.events;
@@ -350,7 +352,6 @@ export async function filesCommand(ctx: TuiContext): Promise<void> {
   }
 }
 
-const NO_HISTORY = "This session is not saved to disk, so there is no file history.";
 const HISTORY_OFF = " File history is off; turn on fileHistory in /settings.";
 
 /** 文件此刻的样子:之后没动过才给出内容的摘要,动过就给一个对不上任何内容的值。 */

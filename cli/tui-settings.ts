@@ -39,7 +39,7 @@ import type { Parts } from "./parts.js";
 import type { ReviewMode } from "./review.js";
 import { buildCompaction, loadSummaryPrompt } from "./strategies.js";
 import type { TuiContext } from "./tui-context.js";
-import { applySlotValue, currentCompactionSettings } from "./tui-slots.js";
+import { applyEffort, applySlotValue, currentCompactionSettings } from "./tui-slots.js";
 
 /** 模型切换只更新实际运行值;显示和保存默认值由各入口负责。 */
 export function switchModel(ctx: TuiContext, name: string): void {
@@ -257,21 +257,7 @@ export function settingTiming(ctx: TuiContext, def: SettingDef, scope: SetupScop
     return "Applies to new tasks and resumes. Existing tasks keep running when lowered.";
   if (def.key === "subagents.completion")
     return "Applies to future background completions. Browsing tasks does not call the model.";
-  if (
-    [
-      "compaction",
-      "compactionTrigger",
-      "compactionTiming",
-      "compactionReserve",
-      "compactionRatio",
-      "compactionPrompt",
-      "compactionMaxTokens",
-      "compactionAcceptance",
-      "compactionAppendCallPaths",
-      "compactionLogPointer",
-      "preservation",
-    ].includes(def.key)
-  )
+  if (Object.hasOwn(DEFAULT_COMPACTION_SETTINGS, def.key))
     return "Used by the next compaction check; existing history stays unchanged.";
   return "Used by the next turn. An in-flight request keeps its current settings.";
 }
@@ -433,8 +419,7 @@ export async function applySettingNow(
       ctx.updateStatus();
       return;
     case "effort":
-      ctx.agent.setEffort(value as EffortLevel | undefined);
-      ctx.updateStatus();
+      applyEffort(ctx, value as EffortLevel | undefined);
       return;
     default:
       return;
@@ -643,7 +628,7 @@ export function parseTyped(arg: string): { def: SettingDef; value: unknown } | s
   }
 }
 
-export function describeChange(
+function describeChange(
   def: SettingDef,
   value: unknown,
   applied: string | undefined,

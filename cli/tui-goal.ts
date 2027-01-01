@@ -1,59 +1,24 @@
 // /goal 的界面:命令、状态浮层、状态栏的一行。控制器在 goal.ts,这里只读它的状态与日志里的事实。
-import { costOf, fmtCostApprox } from "../src/cost.js";
-import type { AgentEvent } from "../src/events.js";
 import { errorMessage } from "../src/providers/errors.js";
 import type { GoalState } from "./goal.js";
-import { fmtTok, pctOf, plural } from "./inspector-format.js";
+import { plural } from "./inspector-format.js";
 import { keyLabel } from "./keybindings.js";
 import { textReview } from "./session-view.js";
 import { c } from "./theme.js";
 import { hangLine } from "./tui-block.js";
 import type { TuiContext } from "./tui-context.js";
 import { failed, plainDisplayText, said } from "./tui-format.js";
+import { spendParts } from "./tui-spend.js";
 
 /** 标签列宽:最长的标签 Last check 加一格。 */
 const LABEL = 11;
 const USAGE = "Usage: /goal CONDITION sets a goal · /goal shows it · /goal clear ends it";
 
-/** 评估请求的合计:token 与估价都从日志里这些请求的用量取。 */
+/** 评估请求的合计。 */
 function checkCost(ctx: TuiContext, g: Readonly<GoalState>): string {
   if (!g.checks.length) return "no checks yet";
-  const events = ctx.log.events;
-  let input = 0;
-  let output = 0;
-  let cached: number | undefined = 0;
-  let cost: number | undefined = 0;
-  let reported = 0;
-  for (const index of g.checks) {
-    const receipt = events.find(
-      (e): e is Extract<AgentEvent, { type: "request/usage" }> =>
-        e.type === "request/usage" && e.request === index,
-    );
-    const request = events[index];
-    if (!receipt?.usage || request?.type !== "request") {
-      cost = undefined;
-      continue;
-    }
-    reported++;
-    input += receipt.usage.inputTokens;
-    output += receipt.usage.outputTokens;
-    // 有一次没报缓存就不给命中率,不猜。
-    cached =
-      cached === undefined || receipt.usage.cacheReadTokens === undefined
-        ? undefined
-        : cached + receipt.usage.cacheReadTokens;
-    const price = ctx.priceFor(
-      request.provider ? `${request.provider}/${request.model}` : request.model,
-    );
-    cost = price && cost !== undefined ? cost + costOf(receipt.usage, price) : undefined;
-  }
-  const parts = [`${plural(g.checks.length, "check")}`];
-  if (reported) {
-    parts.push(`${fmtTok(input)} tokens in`, `${fmtTok(output)} out`);
-    if (input > 0 && cached !== undefined) parts.push(`cache ${pctOf(cached, input)}`);
-  }
-  if (cost !== undefined) parts.push(fmtCostApprox(cost));
-  return parts.join(" · ");
+  const { tokens, cache, cost } = spendParts(ctx, ctx.log.events, new Set(g.checks));
+  return [plural(g.checks.length, "check"), ...tokens, ...cache, ...cost].join(" · ");
 }
 
 function stateText(g: Readonly<GoalState>): string {

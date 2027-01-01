@@ -4,7 +4,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { BEFORE_AT } from "./ui/text.js";
 
-export const ATTACH_MAX_BYTES = 50 * 1024;
+const ATTACH_MAX_BYTES = 50 * 1024;
 
 export type Attachment = {
   ref: string;

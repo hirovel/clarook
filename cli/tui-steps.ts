@@ -221,7 +221,7 @@ function summaryText(
   };
 }
 
-export function foldStep(ctx: TuiContext, step: StepView): void {
+function foldStep(ctx: TuiContext, step: StepView): void {
   if (step.folded) return;
   step.folded = true;
   refreshStep(ctx, step);
@@ -250,7 +250,7 @@ export function autoFold(ctx: TuiContext): void {
 }
 
 /** 同一标题节点在展开与折叠间复用;选择变化时两种状态都更新。 */
-export function refreshSummaries(ctx: TuiContext): void {
+function refreshSummaries(ctx: TuiContext): void {
   for (const step of ctx.steps) refreshStep(ctx, step);
 }
 
@@ -260,9 +260,9 @@ export function refreshStep(ctx: TuiContext, step: StepView): void {
 }
 
 /** 光标移一步(delta ±1);没有光标时向前从最后一步起,向后从第一步起。 */
-export function selectStep(ctx: TuiContext, delta: 1 | -1): StepView | undefined {
+export function selectStep(ctx: TuiContext, delta: 1 | -1): void {
   const n = ctx.steps.length;
-  if (n === 0) return undefined;
+  if (n === 0) return;
   const cur = ctx.view.selectedStep;
   let next: number;
   if (cur === undefined) next = delta < 0 ? n - 1 : 0;
@@ -271,15 +271,13 @@ export function selectStep(ctx: TuiContext, delta: 1 | -1): StepView | undefined
   refreshSummaries(ctx);
   scrollToStep(ctx, ctx.steps[next] as StepView);
   ctx.updateStatus();
-  return ctx.steps[next];
 }
 
-export function clearStepSelection(ctx: TuiContext): boolean {
-  if (ctx.view.selectedStep === undefined) return false;
+export function clearStepSelection(ctx: TuiContext): void {
+  if (ctx.view.selectedStep === undefined) return;
   ctx.view.selectedStep = undefined;
   refreshSummaries(ctx);
   ctx.updateStatus();
-  return true;
 }
 
 /** 折起的展开(记为 pinned,之后不再自动折),展开的折起。 */
@@ -290,17 +288,16 @@ function toggleStep(ctx: TuiContext, step: StepView): void {
 }
 
 /** Enter:折起或展开光标所在的那一步。 */
-export function toggleSelectedStep(ctx: TuiContext): boolean {
+export function toggleSelectedStep(ctx: TuiContext): void {
   const i = ctx.view.selectedStep;
   const step = i === undefined ? undefined : ctx.steps[i];
-  if (!step) return false;
+  if (!step) return;
   toggleStep(ctx, step);
   scrollToStep(ctx, step);
-  return true;
 }
 
 /** 备用屏:把这一步滚到视野顶。偏移 = 根上它之前所有节点的渲染高度之和。主屏没有滚动,只有光标。 */
-export function scrollToStep(ctx: TuiContext, step: StepView): void {
+function scrollToStep(ctx: TuiContext, step: StepView): void {
   const scroll = ctx.scroll;
   if (!scroll) return;
   const width = ctx.deps.terminal.columns;

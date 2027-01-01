@@ -232,160 +232,95 @@ export class RuntimeStatus implements Component {
     }
   }
 
-  invalidate(): void {}
-  render(width: number, preview?: { style?: StatusStyle; widgets?: string[] }): string[] {
-    const ctx = this.context();
-    const { agent, view } = ctx;
-    const inner = Math.max(1, width - 2);
-    const logs = ctx.logs();
-    const unsaved =
-      logs.find((log) => log.recording?.full) ?? logs.find((log) => log.recording?.error);
-    const busy = ctx.work.busy || this.work !== undefined;
-    let label = "Ready";
-    /** 跑得最久的那个工具已跑多久;不写进标签,标签变了动效会重新显现。 */
-    let toolTime = "";
+  /** 现在在做什么。toolTime 是跑得最久的那个工具已跑多久,不写进标签:标签变了动效会重新显现。 */
+  private activity(busy: boolean): { label: string; toolTime: string } {
+    const { agent, deps, view, work } = this.context();
+    const plain = (label: string) => ({ label, toolTime: "" });
+    if (busy && !this.urgent && this.working.message !== undefined)
+      return plain(this.working.message);
     if (!busy && this.unknown)
-      label = `${this.outcome === "interrupted" ? "Interrupted · " : ""}${this.unknown} ${this.unknown === 1 ? "result" : "results"} unknown`;
-    else if (this.outcome === "failed") label = "Request failed";
-    else if (this.outcome === "local-failed") label = "Shell failed";
-    else if (this.outcome === "interrupted") label = agent.running ? "Interrupting" : "Interrupted";
-    else if (ctx.work.preparing && !agent.running)
-      label = ctx.work.preparingResources
-        ? "Loading extension resources"
-        : ctx.work.preparingOperation
-          ? "Checking session operation"
-          : "Preparing input";
-    else if (busy) {
-      const names = [...new Set(this.pending.values())];
-      label = this.waitingForTask
-        ? "Waiting for task result"
-        : names.length
-          ? `Tools · ${names.join(", ")} (${this.pending.size} pending)`
-          : Date.now() < this.retryUntil
-            ? this.phase
-            : view.streaming
-              ? "Receiving reply"
-              : view.reasoningView
-                ? "Receiving thinking"
-                : this.phase;
-      const ran =
-        this.waitingForTask || names.length ? Date.now() - Math.min(...this.started.values()) : 0;
-      if (ran >= 1000) toolTime = fmtDuration(ran);
-      // 第一次请求前在等声明给模型的 MCP 服务器,还没有发给模型。
-      const servers = ctx.deps.mcp?.waitingFor?.() ?? [];
-      if (servers.length) {
-        label = `Connecting MCP server ${servers.join(", ")}`;
-        toolTime = "";
-      }
-    }
-    const urgent = this.outcome === "failed" || this.outcome === "local-failed";
-    if (busy && !urgent && this.working.message !== undefined) {
-      label = this.working.message;
-      toolTime = "";
-    }
-    const frames = this.working.indicator?.frames;
-    const mark =
-      busy && frames
-        ? (frames[
-            Math.floor(Date.now() / Math.max(1, this.working.indicator?.intervalMs ?? 500)) %
-              frames.length
-          ] ?? "")
-        : busy
-          ? G.running
-          : G.idle;
-    const state =
-      busy && !urgent && this.working.visible === false
-        ? ""
-        : this.moving(busy, view.turnStartedAt)
-          ? this.animated(mark, label, urgent, Date.now() - (view.turnStartedAt ?? 0))
-          : (urgent ? c.danger : busy ? c.text : c.muted)(`${mark} ${label}`);
-    const elapsed =
-      busy && view.turnStartedAt !== undefined
-        ? `${Math.round((Date.now() - view.turnStartedAt) / 1000)}s`
-        : "";
-    const runs = ctx.deps.tasks?.runs();
-    const children = runs
-      ? runs.filter((run) => isActiveTask(run)).length
-      : ctx.children.views.filter((v) => v.running).length;
-    const background = runs?.filter((run) => run.background && isActiveTask(run)) ?? [];
-    const reports =
-      runs?.filter(
-        (run) => run.background && !isActiveTask(run) && run.status !== "unknown" && !run.reported,
-      ).length ?? 0;
-    const processes = backgroundProcesses().length;
-    const other = ctx.deps.backgroundInOtherSessions?.() ?? 0;
-    const goal = preview ? undefined : goalStatusLine(ctx);
-    const codeReview = preview ? undefined : codeReviewStatusLine(ctx);
-    const loop = preview ? undefined : loopStatusLine(ctx);
-    const selected =
-      view.selectedStep !== undefined
-        ? `request ${view.selectedStep + 1}/${ctx.steps.length}`
-        : ctx.scroll && !ctx.scroll.isFollowingEnd
-          ? "Reading history"
-          : "";
-    const first = wrapTextWithAnsi(
-      [
-        state,
-        state && toolTime ? c.muted(toolTime) : "",
-        !busy && this.unknown ? c.notice("/session recovery") : "",
-        ctx.deps.inputs?.error ? c.danger("Inputs not saved · /session inputs") : "",
-        this.outcome === "failed" ? c.muted("/inspect raw") : "",
-      ]
-        .filter(Boolean)
-        .join(" · "),
-      inner,
-    );
+      return plain(
+        `${this.outcome === "interrupted" ? "Interrupted · " : ""}${this.unknown} ${this.unknown === 1 ? "result" : "results"} unknown`,
+      );
+    if (this.outcome === "failed") return plain("Request failed");
+    if (this.outcome === "local-failed") return plain("Shell failed");
+    if (this.outcome === "interrupted")
+      return plain(agent.running ? "Interrupting" : "Interrupted");
+    if (work.preparing && !agent.running)
+      return plain(
+        work.preparingResources
+          ? "Loading extension resources"
+          : work.preparingOperation
+            ? "Checking session operation"
+            : "Preparing input",
+      );
+    if (!busy) return plain("Ready");
+    // 第一次请求前在等声明给模型的 MCP 服务器,还没有发给模型。
+    const servers = deps.mcp?.waitingFor?.() ?? [];
+    if (servers.length) return plain(`Connecting MCP server ${servers.join(", ")}`);
+    const names = [...new Set(this.pending.values())];
+    const label = this.waitingForTask
+      ? "Waiting for task result"
+      : names.length
+        ? `Tools · ${names.join(", ")} (${this.pending.size} pending)`
+        : Date.now() < this.retryUntil
+          ? this.phase
+          : view.streaming
+            ? "Receiving reply"
+            : view.reasoningView
+              ? "Receiving thinking"
+              : this.phase;
+    const ran =
+      this.waitingForTask || names.length ? Date.now() - Math.min(...this.started.values()) : 0;
+    return { label, toolTime: ran >= 1000 ? fmtDuration(ran) : "" };
+  }
+
+  private get urgent(): boolean {
+    return this.outcome === "failed" || this.outcome === "local-failed";
+  }
+
+  /** 记号加标签,按状态上色或带动效;扩展要求不显示时为空。 */
+  private stateText(label: string, busy: boolean, startedAt: number | undefined): string {
+    const { urgent } = this;
+    if (busy && !urgent && this.working.visible === false) return "";
+    const { frames, intervalMs = 500 } = this.working.indicator ?? {};
+    const mark = !busy
+      ? G.idle
+      : frames
+        ? (frames[Math.floor(Date.now() / Math.max(1, intervalMs)) % frames.length] ?? "")
+        : G.running;
+    return this.moving(busy, startedAt)
+      ? this.animated(mark, label, urgent, Date.now() - (startedAt ?? 0))
+      : (urgent ? c.danger : busy ? c.text : c.muted)(`${mark} ${label}`);
+  }
+
+  /** 各个小组件的读数;没有可说的不给。 */
+  private readings(
+    ctx: TuiContext,
+    busy: boolean,
+    widgets: readonly string[],
+    inner: number,
+  ): Partial<Record<StatusWidget, string>> {
+    const { agent, view } = ctx;
     // 主会话与子会话各自按日志增量累计,这里每帧只取合计,不走事件。
     const spend = treeSpend(ctx);
     const total = spend.rows[0]?.totals ?? mainUsage(ctx);
     const cost = costReading(total);
-    const sub = childSpend(spend.rows);
-    const size = this.contextSize(ctx.log.events, ctx.agent.declaredTools);
-    const used = size.tokens;
     const actual = currentDispatch(ctx);
-    const window = displayContextWindow(ctx);
-    const threshold = Math.max(1, ctx.threshold());
-    const trigger = ctx.compaction.trigger ?? "threshold";
-    // 带用量基准仍是估算;窗口与压缩触发点是两件事,不把手动模式写成自动倒计时。
-    let context =
-      size.basis === "unknown"
-        ? "native context size unknown"
-        : size.basis === "usage"
-          ? `context ~${fmtTok(used)}/${fmtTok(window)}`
-          : `text + tools ~${fmtTok(used)}${window ? `/${fmtTok(window)}` : ""} (estimate)`;
-    let compaction = !window
-      ? "budget after model selection"
-      : trigger === "threshold"
-        ? `auto-compact ~${fmtTok(threshold)}`
-        : trigger === "manual"
-          ? "compact manual"
-          : `remind ~${fmtTok(threshold)}`;
-    const suggested = window > 0 && used !== null && used >= threshold && trigger !== "threshold";
-    if (suggested) compaction = "/compact suggested";
-    const pulse =
-      view.pulse.length > 1
-        ? view.pulse
-            .map((ratio) => "▁▂▃▄▅▆▇█"[Math.min(7, Math.max(0, Math.round(ratio * 7)))])
-            .join("")
-        : "";
-    const usage = view.lastUsage;
-    const cause = view.cacheCause?.();
-    const cache = usage
-      ? usage.cacheReadTokens !== undefined && usage.inputTokens > 0
-        ? `cache ${pctOf(usage.cacheReadTokens, usage.inputTokens)}${cause ? ` · ${cause}` : ""}`
-        : "cache not reported"
-      : ctx.req.count > 0
-        ? "cache not reported"
-        : "";
-    const style = preview?.style ?? ctx.deps.statusStyle ?? "rail";
-    const widgets = preview?.widgets ?? ctx.deps.statusWidgets ?? DEFAULT_STATUS_WIDGETS;
-    // 用量与压缩线在同一根轴上:画成一条,刻度 ╎ 就是压缩的位置,不再另写一项。窄屏与还没有实测用量时照旧两项。
-    if (used !== null && size.basis === "usage" && inner >= 70 && window > 0) {
-      const marked = trigger !== "manual" && threshold < window && widgets.includes("compaction");
-      context = `${context} ${capacityMeter(used, window, marked ? threshold : undefined)}`;
-      if (marked && !suggested) compaction = "";
-    }
-    const values: Partial<Record<StatusWidget, string>> = {
+    const { context, compaction } = capacityReading(
+      ctx,
+      this.contextSize(ctx.log.events, agent.declaredTools),
+      widgets,
+      inner,
+    );
+    const cache = cacheReading(ctx);
+    const runs = ctx.deps.tasks?.runs();
+    const children = runs
+      ? runs.filter((run) => isActiveTask(run)).length
+      : ctx.children.views.filter((v) => v.running).length;
+    const paused = agent.pending.filter((p) => p.paused).length;
+    const branch = widgets.includes("branch") ? this.branchOf(ctx.cwd) : undefined;
+    return {
       context,
       model: actual
         ? `model ${ctx.model.info.model} → ${actual.provider ? `${actual.provider}/` : ""}${actual.model}`
@@ -403,72 +338,68 @@ export class RuntimeStatus implements Component {
         tokens: `session ↑${fmtTok(total.inputTokens)} ↓${fmtTok(total.outputTokens)}`,
       }),
       // 有子会话花过钱时两段并列,前一个 ≈ 管整条;两段相加就是花费上限比较的数。
-      ...(cost !== undefined && {
-        cost: costWithSub(cost, sub),
+      ...(cost !== undefined && { cost: costWithSub(cost, childSpend(spend.rows)) }),
+      ...(view.pulse.length > 1 && {
+        trend: view.pulse
+          .map((ratio) => "▁▂▃▄▅▆▇█"[Math.min(7, Math.max(0, Math.round(ratio * 7)))])
+          .join(""),
       }),
-      ...(pulse && { trend: pulse }),
       ...(agent.queued && {
-        queue: `${agent.pending.filter((p) => p.paused).length} paused · ${agent.pending.filter((p) => !p.paused).length} queued`,
+        queue: `${paused} paused · ${agent.pending.length - paused} queued`,
       }),
-      ...(elapsed && { elapsed }),
+      ...(busy &&
+        view.turnStartedAt !== undefined && {
+          elapsed: `${Math.round((Date.now() - view.turnStartedAt) / 1000)}s`,
+        }),
       ...(children && {
         children:
           children === 1 && runs?.some((run) => run.type === "review" && isActiveTask(run))
             ? "review running"
             : `${children} sub-agents`,
       }),
-      ...(selected && { position: selected }),
+      ...(view.selectedStep !== undefined
+        ? { position: `request ${view.selectedStep + 1}/${ctx.steps.length}` }
+        : ctx.scroll && !ctx.scroll.isFollowingEnd && { position: "Reading history" }),
+      ...(branch && { branch: `branch ${branch}` }),
     };
-    if (widgets.includes("branch")) {
-      const branch = this.branchOf(ctx.cwd);
-      if (branch) values.branch = `branch ${branch}`;
-    }
-    const gaps = logs.reduce(
-      (n, log) => n + eventIndex(log.events).positions(log.events.length, "recording/gap").length,
-      0,
+  }
+
+  invalidate(): void {}
+  render(width: number, preview?: { style?: StatusStyle; widgets?: string[] }): string[] {
+    const ctx = this.context();
+    const inner = Math.max(1, width - 2);
+    const lines = (text: string) => wrapTextWithAnsi(text, inner).map((line) => ` ${line}`);
+    const busy = ctx.work.busy || this.work !== undefined;
+    const { label, toolTime } = this.activity(busy);
+    const state = this.stateText(label, busy, ctx.view.turnStartedAt);
+    const first = lines(
+      [
+        state,
+        state && toolTime ? c.muted(toolTime) : "",
+        !busy && this.unknown ? c.notice("/session recovery") : "",
+        ctx.deps.inputs?.error ? c.danger("Inputs not saved · /session inputs") : "",
+        this.outcome === "failed" ? c.muted("/inspect raw") : "",
+      ]
+        .filter(Boolean)
+        .join(" · "),
     );
-    const saving = unsaved
-      ? unsaved.recording?.full
-        ? `${agent.running ? "Stopping" : "Work paused"} · recording buffer full · ${keyLabel("app.save")} retry`
-        : `Not saved · ${keyLabel("app.save")} retry · auto retry active`
-      : gaps
-        ? `${gaps} recording gap(s) · ${keyLabel("app.inspector")} details`
-        : undefined;
+    const background = backgroundReading(ctx);
+    // 目标会自己开下一轮并花钱:和后台任务一样常驻,不受 statusWidgets 的选择影响。
+    // /review 在花钱:审查者跑完之前常驻一行,说怎样停。循环同理:到点会自己开一轮。
+    const costly = preview
+      ? []
+      : [goalStatusLine(ctx), codeReviewStatusLine(ctx), loopStatusLine(ctx)];
+    const other = ctx.deps.backgroundInOtherSessions?.() ?? 0;
+    const saving = savingNotice(ctx);
     const important = [
-      ...first.map((line) => ` ${line}`),
+      ...first,
       ...(busy && this.waitingForTask
-        ? wrapTextWithAnsi(
-            c.subtle(`${keyLabel("app.interrupt")} cancels this wait · /tasks stops the task`),
-            inner,
-          ).map((line) => ` ${line}`)
+        ? lines(c.subtle(`${keyLabel("app.interrupt")} cancels this wait · /tasks stops the task`))
         : []),
-      ...(background.length || reports || processes
-        ? wrapTextWithAnsi(
-            c.muted(
-              `Background: ${[
-                ...(background.length ? [`${background.length} active`] : []),
-                ...(reports ? [`${reports} reports pending`] : []),
-                ...(processes ? [processes === 1 ? "1 process" : `${processes} processes`] : []),
-                "/tasks to view or stop",
-              ].join(" · ")}`,
-            ),
-            inner,
-          ).map((line) => ` ${line}`)
-        : []),
-      // 目标会自己开下一轮并花钱:和后台任务一样常驻,不受 statusWidgets 的选择影响。
-      ...(goal ? wrapTextWithAnsi(c.notice(goal), inner).map((line) => ` ${line}`) : []),
-      // /review 在花钱:审查者跑完之前常驻一行,说怎样停。
-      ...(codeReview
-        ? wrapTextWithAnsi(c.notice(codeReview), inner).map((line) => ` ${line}`)
-        : []),
-      // 循环同理:到点会自己开一轮。
-      ...(loop ? wrapTextWithAnsi(c.notice(loop), inner).map((line) => ` ${line}`) : []),
-      ...(other
-        ? wrapTextWithAnsi(c.subtle(`Other sessions: ${other} active background tasks`), inner).map(
-            (line) => ` ${line}`,
-          )
-        : []),
-      ...(saving ? wrapTextWithAnsi(c.danger(saving), inner).map((line) => ` ${line}`) : []),
+      ...(background ? lines(c.muted(background)) : []),
+      ...costly.flatMap((line) => (line ? lines(c.notice(line)) : [])),
+      ...(other ? lines(c.subtle(`Other sessions: ${other} active background tasks`)) : []),
+      ...(saving ? lines(c.danger(saving.full)) : []),
     ];
     // 备用屏给标题两行、正文至少两行,其余留给当前编辑器和操作提示。
     // 主屏回滚文档和设置预览不受此预算影响;不修改用户的小组件选择。
@@ -483,34 +414,113 @@ export class RuntimeStatus implements Component {
           )
         : Number.POSITIVE_INFINITY;
     // 严重故障优先保留恢复入口,不让普通 Ready 行挤掉保存失败。
-    const required =
+    const required = (
       saving && important.length > budget
-        ? [
-            ` ${c.danger(
-              truncateToWidth(
-                unsaved
-                  ? `${unsaved.recording?.full ? "Buffer full" : "Not saved"} · ${keyLabel("app.save")} retry`
-                  : `Recording gaps · ${keyLabel("app.inspector")} details`,
-                inner,
-              ),
-            )}`,
-            ...first.map((line) => ` ${line}`),
-          ].slice(0, budget)
-        : important.slice(0, budget);
-    const remaining = Math.max(0, budget - required.length);
+        ? [` ${c.danger(truncateToWidth(saving.short, inner))}`, ...first]
+        : important
+    ).slice(0, budget);
     // 工作状态只有一行时,读数与它同行;放在它下面的提醒(目标、后台进程等)次序不变。
-    const joins = first.length === 1 && required[0] === ` ${first[0]}`;
+    const joins = first.length === 1 && required[0] === first[0];
+    const widgets = preview?.widgets ?? ctx.deps.statusWidgets ?? DEFAULT_STATUS_WIDGETS;
     const [head = "", ...below] = renderStatusLayout(
-      style,
+      preview?.style ?? ctx.deps.statusStyle ?? "rail",
       widgets,
-      values,
+      this.readings(ctx, busy, widgets, inner),
       width,
-      remaining,
-      joins ? first[0] : "",
+      Math.max(0, budget - required.length),
+      joins ? (first[0] ?? "").slice(1) : "",
     );
     if (joins) return [head, ...required.slice(1), ...below];
     return [...required, ...(head ? [head] : []), ...below];
   }
+}
+
+/**
+ * 上下文用量与压缩线。带用量基准仍是估算;窗口与压缩触发点是两件事,不把手动模式写成自动倒计时。
+ * 实测过用量又够宽时画成一条:刻度 ╎ 就是压缩的位置,compaction 不再另写一项。
+ */
+function capacityReading(
+  ctx: TuiContext,
+  size: ContextSize,
+  widgets: readonly string[],
+  inner: number,
+): { context: string; compaction: string } {
+  const used = size.tokens;
+  const window = displayContextWindow(ctx);
+  const threshold = Math.max(1, ctx.threshold());
+  const trigger = ctx.compaction.trigger ?? "threshold";
+  const suggested = window > 0 && used !== null && used >= threshold && trigger !== "threshold";
+  const compaction = suggested
+    ? "/compact suggested"
+    : !window
+      ? "budget after model selection"
+      : trigger === "threshold"
+        ? `auto-compact ~${fmtTok(threshold)}`
+        : trigger === "manual"
+          ? "compact manual"
+          : `remind ~${fmtTok(threshold)}`;
+  if (size.basis === "unknown") return { context: "native context size unknown", compaction };
+  if (size.basis !== "usage")
+    return {
+      context: `text + tools ~${fmtTok(used)}${window ? `/${fmtTok(window)}` : ""} (estimate)`,
+      compaction,
+    };
+  const context = `context ~${fmtTok(used)}/${fmtTok(window)}`;
+  if (used === null || inner < 70 || window <= 0) return { context, compaction };
+  const marked = trigger !== "manual" && threshold < window && widgets.includes("compaction");
+  return {
+    context: `${context} ${capacityMeter(used, window, marked ? threshold : undefined)}`,
+    compaction: marked && !suggested ? "" : compaction,
+  };
+}
+
+/** 上一步的缓存命中率,骤降时带原因。 */
+function cacheReading(ctx: TuiContext): string {
+  const usage = ctx.view.lastUsage;
+  if (!usage) return ctx.req.count > 0 ? "cache not reported" : "";
+  if (usage.cacheReadTokens === undefined || usage.inputTokens <= 0) return "cache not reported";
+  const cause = ctx.view.cacheCause?.();
+  return `cache ${pctOf(usage.cacheReadTokens, usage.inputTokens)}${cause ? ` · ${cause}` : ""}`;
+}
+
+/** 后台还有什么:在跑的任务、没送达的报告、进程。都没有时为空。 */
+function backgroundReading(ctx: TuiContext): string {
+  const runs = ctx.deps.tasks?.runs().filter((run) => run.background) ?? [];
+  const active = runs.filter((run) => isActiveTask(run)).length;
+  const reports = runs.filter(
+    (run) => !isActiveTask(run) && run.status !== "unknown" && !run.reported,
+  ).length;
+  const processes = backgroundProcesses().length;
+  if (!active && !reports && !processes) return "";
+  return `Background: ${[
+    ...(active ? [`${active} active`] : []),
+    ...(reports ? [`${reports} reports pending`] : []),
+    ...(processes ? [processes === 1 ? "1 process" : `${processes} processes`] : []),
+    "/tasks to view or stop",
+  ].join(" · ")}`;
+}
+
+/** 会话没存好的提醒;short 在地方不够时用。 */
+function savingNotice(ctx: TuiContext): { full: string; short: string } | undefined {
+  const logs = ctx.logs();
+  const unsaved =
+    logs.find((log) => log.recording?.full) ?? logs.find((log) => log.recording?.error);
+  if (unsaved) {
+    const retry = `${keyLabel("app.save")} retry`;
+    return unsaved.recording?.full
+      ? {
+          full: `${ctx.agent.running ? "Stopping" : "Work paused"} · recording buffer full · ${retry}`,
+          short: `Buffer full · ${retry}`,
+        }
+      : { full: `Not saved · ${retry} · auto retry active`, short: `Not saved · ${retry}` };
+  }
+  const gaps = logs.reduce(
+    (n, log) => n + eventIndex(log.events).positions(log.events.length, "recording/gap").length,
+    0,
+  );
+  if (!gaps) return undefined;
+  const details = `${keyLabel("app.inspector")} details`;
+  return { full: `${gaps} recording gap(s) · ${details}`, short: `Recording gaps · ${details}` };
 }
 
 /** 会话树花费用的查价:宿主给了花费上限用的那一个就用它,与上限共用同一份累计;独立界面用自己的。 */
@@ -728,7 +738,7 @@ function inputHintLines(ctx: TuiContext, width: number): string[] {
   const attachments = ctx.inputReading
     ? `Preparing input… ${K.esc} cancels`
     : ctx.draftImages.length
-      ? `${ctx.draftImages.length} image(s) ${shell ? "kept for chat · not sent to shell" : `attached · ${keyLabel("app.images")} inspect/remove · ${K.submit} sends`}`
+      ? `${ctx.draftImages.length} image(s) attached · ${keyLabel("app.images")} inspect/remove · ${K.submit} sends`
       : "";
   return [
     ...(attachments ? [` ${c.notice(truncateToWidth(attachments, Math.max(1, width - 2)))}`] : []),

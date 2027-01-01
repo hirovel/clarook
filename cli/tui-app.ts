@@ -6,7 +6,9 @@
 //   tui-render    事件 → 屏幕,子 agent 视图,流式增量
 //   tui-commands  提交与 / 命令的分发,列表类命令
 //   tui-edit      编辑上下文的命令与面板动作
-//   tui-slots     策略槽切换与审批提示
+//   tui-slots     策略槽切换
+//   tui-draft     草稿:发送、粘贴、清空、收回排队的消息
+//   tui-keys      应用快捷键落到动作
 // 本文件只做:建组件树、建 Agent、建 ctx、接检视器与按键、回放历史、返回 TuiApp 接口。
 
 import { existsSync } from "node:fs";
@@ -15,7 +17,6 @@ import { Agent, type AgentOptions, type DeliverAs, type QueueMode } from "../src
 import type { Preset, ResultView, ToolPromptsConfig } from "../src/config.js";
 import type { Price } from "../src/cost.js";
 import { type AgentEvent, isSideRequest, now } from "../src/events.js";
-import { imageBytes } from "../src/images.js";
 import type { EventLog } from "../src/log.js";
 import { type CompactionConfig, compactionThreshold, type TurnDeps } from "../src/loop.js";
 import type { ModelResolver, PreparedModel } from "../src/model.js";
@@ -40,12 +41,7 @@ import { watchBackgroundProcesses } from "./background-processes.js";
 import { coldCacheExpiry } from "./cache-cold.js";
 import { type CacheWarmingDecisionHandler, cacheWarmingOptions } from "./cache-warming.js";
 import { DEFAULT_RESULT_VIEWS, firstRunLines, thinkingLines } from "./cards.js";
-import {
-  type ClipboardInput,
-  imageFromPath,
-  isImagePath,
-  readClipboardInput,
-} from "./clipboard-input.js";
+import { type ClipboardInput, isImagePath, readClipboardInput } from "./clipboard-input.js";
 import { commandCatalogue } from "./command-catalogue.js";
 import { crashReason, shellArg } from "./crash-log.js";
 import { ExtensionEditor } from "./extension-editor.js";
@@ -66,7 +62,7 @@ import type { GitRunOptions } from "./git-run.js";
 import { GoalController, unfinishedGoal } from "./goal.js";
 import { typedInputs } from "./input-history.js";
 import { RequestInspector, type SessionSource } from "./inspector.js";
-import { fmtDuration, fmtTok, plural } from "./inspector-format.js";
+import { fmtDuration, fmtTok } from "./inspector-format.js";
 import { extensionKeys, K, keyLabel, pressed } from "./keybindings.js";
 import { LateTools } from "./late-tools.js";
 import { LoopController, unfinishedLoops } from "./loop.js";
@@ -101,15 +97,7 @@ import {
   openUrl,
   withFocusTracking,
 } from "./terminal-extras.js";
-import {
-  c,
-  editorTheme,
-  followTerminal,
-  G,
-  Retoned,
-  selectedText,
-  watchUserTheme,
-} from "./theme.js";
+import { c, editorTheme, followTerminal, G, Retoned, watchUserTheme } from "./theme.js";
 import type { ToolRenderers } from "./tool-renderers.js";
 import { inside } from "./tools/fs.js";
 import type { MemoryFiles } from "./tools/memory.js";
@@ -120,11 +108,8 @@ import {
   applyTools,
   argumentCompletions,
   command,
-  copyLastReply,
-  cycleModel,
-  openInputHistory,
+  onlyTools,
   openLogin,
-  openPalette,
   submit,
 } from "./tui-commands.js";
 import {
@@ -136,6 +121,7 @@ import {
   type SwitchHooks,
   type TuiContext,
 } from "./tui-context.js";
+import { clearDraft, openDraftImages, pasteInput, sendDraft } from "./tui-draft.js";
 import { contentBlockAction, contextAction, systemSectionAction } from "./tui-edit.js";
 import { InputForms, InputFormView } from "./tui-elicitation.js";
 import {
@@ -147,17 +133,18 @@ import {
   plainDisplayText,
   said,
 } from "./tui-format.js";
-import { extensionSessionControl, openHistoryTree } from "./tui-history.js";
+import { extensionSessionControl } from "./tui-history.js";
 import { inspectorPages } from "./tui-inspect.js";
+import { mainScreenKey, viewKey } from "./tui-keys.js";
 import { ListPicker } from "./tui-list-picker.js";
 import { LoginDialog } from "./tui-login.js";
 import { inputLine, openDialog } from "./tui-menu.js";
 import { followHistory, render, streamUpdate, toggleFold, toggleReasoning } from "./tui-render.js";
-import { cancelCodeReviews, stopCodeReview } from "./tui-review.js";
+import { cancelCodeReviews } from "./tui-review.js";
 import { Transcript } from "./tui-route.js";
 import { applyModelChoice, captureSessionSetup } from "./tui-settings.js";
-import { dropOfferedNote, shellDraft, shellInput, toggleShellScope } from "./tui-shell.js";
-import { cycleEffort, initialSlotState } from "./tui-slots.js";
+import { dropOfferedNote } from "./tui-shell.js";
+import { initialSlotState } from "./tui-slots.js";
 import {
   ColdCacheLine,
   cacheTtlMs,
@@ -170,7 +157,7 @@ import {
   spendPrice,
   treeSpend,
 } from "./tui-status.js";
-import { clearStepSelection, FOLD_STEPS, selectStep, toggleSelectedStep } from "./tui-steps.js";
+import { FOLD_STEPS } from "./tui-steps.js";
 import { TasksView } from "./tui-tasks.js";
 import { TextEditor } from "./tui-text-editor.js";
 import { TurnLines } from "./turn-line.js";
@@ -543,8 +530,6 @@ export function createTuiApp(
         })
       : new TuiMainScreen(terminal, false, deps.redraw ?? "cells");
   // 首行按宽度排位置;drawHeader 换掉印章与读数后让它重画。
-  /** 空闲时上一次没有别的用途的 Esc 的时刻;双击判断用。 */
-  let lastEscapeAt = 0;
   let headerLead = "";
   const headerBlock = new Block(
     (width) =>
@@ -955,9 +940,7 @@ export function createTuiApp(
     req: {
       count: 0,
       lastIndex: -1,
-      finalRequestIndex: log.events.reduce((last, e, i) => (e.type === "request" ? i : last), -1),
       lastTurnIndex: -1,
-      lastCompactionIndex: -1,
       providersAt: new Map(),
       predictedAt: new Map(),
       lastSent: undefined,
@@ -1134,11 +1117,14 @@ export function createTuiApp(
         ctx.compaction.reserveTokens,
         ctx.compaction.ratio,
       ),
-    // 当前模型的价格:配置接口优先,其次启动时带来的。
-    priceFor: (model) =>
-      deps.settings?.priceFor?.(
-        model === ctx.model.info.model ? `${ctx.model.info.providerName}/${model}` : model,
-      ) ?? (model === ctx.model.info.model ? deps.price : undefined),
+    // 当前模型的价格:配置接口优先,其次启动时带来的。模型可以带着供应商名来问,规则与 session-runtime 的 priceOf 相同。
+    priceFor: (model) => {
+      const locator = `${ctx.model.info.providerName}/${ctx.model.info.model}`;
+      const current = model === ctx.model.info.model || model === locator;
+      return (
+        deps.settings?.priceFor?.(current ? locator : model) ?? (current ? deps.price : undefined)
+      );
+    },
     defs,
     renderReasoning: (s, kind) =>
       !ctx.view.showReasoning && ctx.extensionUI?.hiddenThinkingLabel !== undefined
@@ -1224,16 +1210,20 @@ export function createTuiApp(
       !editor.isShowingAutocomplete(),
     reportProgram,
   );
+  // 界面停下以后不再理会这两个控制器的消息。
+  const heard = {
+    changed: () => {
+      if (ctx.active()) ctx.updateStatus();
+    },
+    report: (message: string) => {
+      if (ctx.active()) ctx.note(failed(message));
+    },
+  };
   ctx.goal = new GoalController({
     log,
     agent,
     ...(deps.tasks && { tasks: deps.tasks }),
-    changed: () => {
-      if (ctx.active()) ctx.updateStatus();
-    },
-    report: (message) => {
-      if (ctx.active()) ctx.note(failed(message));
-    },
+    ...heard,
     // 目标办完这次空闲、没有开新一轮:轮到欠着的循环。
     settled: () => ctx.loops?.drain(),
   });
@@ -1244,12 +1234,7 @@ export function createTuiApp(
     ...(deps.clock && deps.clock),
     ready: () => ctx.active() && !ctx.work.preparing,
     yieldTo: () => ctx.goal?.busy ?? false,
-    changed: () => {
-      if (ctx.active()) ctx.updateStatus();
-    },
-    report: (message) => {
-      if (ctx.active()) ctx.note(failed(message));
-    },
+    ...heard,
   });
   const extensionUIHost = new ExtensionUIHost(ctx, {
     header: headerRoot,
@@ -1555,18 +1540,7 @@ export function createTuiApp(
     editor.onSubmit = (raw) => {
       // 编辑器先清空再回调;接收成功前恢复草稿,让附图归属与失败保留走同一条路径。
       editor.setText(raw);
-      const text = raw.trim();
-      if (ctx.inputReading) {
-        ctx.note(said("Still preparing your input; send after it is ready."));
-        return;
-      }
-      if (!text && !ctx.draftImages.length) return;
-      editor.addToHistory(text);
-      // 翻着历史时提交:回到底部,命令的回执与消息都看得见。
-      ctx.scroll?.scrollToEnd();
-      if (text.startsWith("/")) {
-        void command(ctx, text);
-      } else void submit(ctx, text);
+      sendDraft(ctx, raw);
     };
     if (savedInputs) editor.setText(savedInputs.draft.text);
     deps.inputs?.bind((error) =>
@@ -1581,25 +1555,32 @@ export function createTuiApp(
       deps.inputs?.setDraft(editor.getExpandedText(), ctx.draftImages);
     };
 
+    /** 把终端暂时交出去:全屏模式不把整段对话抄进回滚,否则每离开一次多一份。 */
+    function leaveTerminal(): void {
+      terminal.write(FOCUS_OFF);
+      deps.terminal.program?.away();
+      tui.stop({ preserveScreen: isViewportTUI(tui) });
+    }
+    /** 就地重新接管终端并整屏重画;期间界面已停就不接。 */
+    function returnToTerminal(): void {
+      if (stopped) return;
+      tui.start();
+      terminal.write(FOCUS_ON);
+      updateTitle();
+      reportProgram();
+      tui.requestRender(true);
+    }
+
     // Ctrl+Z 与外部发来的 SIGTSTP:先把终端还给 shell(退出全屏、关鼠标与键盘协议),再真正停下。
     // 发给自己的 SIGSTOP 在 kill 返回前生效,返回时进程已被 fg 继续,于是就地重新接管终端并整屏重画。
     // 不靠 SIGCONT 监听:终端停掉后事件循环里没有别的句柄,进程会在监听触发前退出。
     function suspend(): void {
       if (process.platform === "win32" || stopped || externalEdit) return;
-      terminal.write(FOCUS_OFF);
-      deps.terminal.program?.away();
-      // 只是暂时离开:全屏模式不把整段对话抄进回滚,否则每离开一次多一份。
-      tui.stop({ preserveScreen: isViewportTUI(tui) });
+      leaveTerminal();
       try {
         process.kill(process.pid, "SIGSTOP");
       } finally {
-        if (!stopped) {
-          tui.start();
-          terminal.write(FOCUS_ON);
-          updateTitle();
-          reportProgram();
-          tui.requestRender(true);
-        }
+        returnToTerminal();
       }
     }
     if (process.platform !== "win32") {
@@ -1612,10 +1593,7 @@ export function createTuiApp(
       externalEdit = new AbortController();
       const text = editor.getExpandedText();
       try {
-        terminal.write(FOCUS_OFF);
-        deps.terminal.program?.away();
-        // 与挂起一样只是暂时离开,不抄进回滚。
-        tui.stop({ preserveScreen: isViewportTUI(tui) });
+        leaveTerminal();
         const edited = await editDraftExternally(
           deps.externalEditor,
           text,
@@ -1628,45 +1606,13 @@ export function createTuiApp(
         if (!stopped) ctx.note(failed(`External editor: ${errorMessage(error)}`));
       } finally {
         externalEdit = undefined;
-        if (!stopped) {
-          tui.start();
-          terminal.write(FOCUS_ON);
-          updateTitle();
-          reportProgram();
-          tui.requestRender(true);
-        }
+        returnToTerminal();
       }
     }
 
-    /**
-     * 输入框在前台且草稿不空:清掉文字与图片,一次撤销全部找回。返回 false 时没有动草稿。
-     * 有界面盖着输入框时不清:用户看不见的草稿不该因为一次按键消失。
-     */
-    function clearDraft(): boolean {
-      if (
-        quitPrompt ||
-        ctx.dialog.overlay ||
-        ctx.inspector.overlay ||
-        ctx.extensionUI?.hasDialog ||
-        (!editor.getText() && !ctx.draftImages.length)
-      )
-        return false;
-      const images = ctx.draftImages;
-      const { shellAsText } = ctx.view;
-      ctx.draftImages = [];
-      const cleared = editor.clear(() => {
-        ctx.draftImages = [...images, ...ctx.draftImages];
-        // 标成聊天文字的 "!…" 找回来仍是聊天文字,不变成 shell 命令。
-        ctx.view.shellAsText = shellAsText;
-      });
-      if (!cleared) ctx.draftImages = images;
-      else {
-        // 刚发出的消息还在读图时,清掉草稿就是不发了。
-        ctx.inputReading?.abort();
-        tui.requestRender();
-      }
-      return cleared;
-    }
+    /** 有界面盖着输入框时不清草稿:用户看不见的草稿不该因为一次按键消失。 */
+    const draftInFront = () =>
+      !ctx.dialog.overlay && !ctx.inspector.overlay && !ctx.extensionUI?.hasDialog;
 
     function askToQuit(): void {
       if (exiting || quitPrompt) return;
@@ -1704,63 +1650,7 @@ export function createTuiApp(
       };
     }
 
-    const pasteInput = async (get: (signal: AbortSignal) => Promise<ClipboardInput>) => {
-      if (ctx.inputReading) {
-        ctx.note(said("Still preparing your input; paste again after it is ready."));
-        return;
-      }
-      const reading = new AbortController();
-      ctx.inputReading = reading;
-      tui.requestRender();
-      try {
-        const value = await get(reading.signal);
-        const fitted = value.image
-          ? { image: value.image, note: value.note }
-          : value.text
-            ? await imageFromPath(value.text, ctx.cwd, reading.signal)
-            : undefined;
-        if (stopped) return;
-        reading.signal.throwIfAborted();
-        if (fitted) {
-          ctx.draftImages = [...ctx.draftImages, fitted.image];
-          deps.inputs?.setDraft(editor.getExpandedText(), ctx.draftImages);
-          // 草稿里的图片不带说明句,只在界面上说一次;模型看不到这一句。
-          if (fitted.note) ctx.note(c.subtle(`· image added. ${fitted.note}`));
-        } else if (value.text) {
-          editor.handleInput(`\x1b[200~${cleanPasteText(value.text)}\x1b[201~`);
-        } else ctx.note(said("No image or text on the clipboard."));
-      } catch (error) {
-        if (!stopped)
-          ctx.note(
-            reading.signal.aborted
-              ? said("Paste cancelled. Draft unchanged.")
-              : failed(`Paste failed: ${(error as Error).message}. Draft unchanged.`),
-          );
-      } finally {
-        ctx.inputReading = undefined;
-        if (!stopped) tui.requestRender();
-      }
-    };
-
-    /** app.message.dequeue:排队与暂停的用户消息(不含扩展消息)撤回,按先后接在草稿前面;图片一并回到草稿。 */
-    const dequeueInputs = (items = agent.pending.filter((item) => !item.custom)) => {
-      if (!items.length) {
-        ctx.note(said("no queued messages to bring back"));
-        return;
-      }
-      for (const item of items) agent.removePending(item.id);
-      const back = items.map((item) => ctx.typed.get(item.id) ?? item);
-      ctx.draftImages = [...back.flatMap((item) => item.images ?? []), ...ctx.draftImages];
-      editor.setText(
-        [...back.map((item) => item.text), editor.getExpandedText()]
-          .filter((text) => text.trim())
-          .join("\n\n"),
-      );
-      deps.inputs?.setDraft(editor.getExpandedText(), ctx.draftImages);
-      ctx.note(c.subtle(`· ${plural(items.length, "queued message")} back in the editor`));
-      ctx.updateStatus();
-    };
-
+    const lastEscape = { at: 0 };
     tui.addInputListener((data) => {
       const originalData = data;
       const released = isKeyRelease(data);
@@ -1804,54 +1694,24 @@ export function createTuiApp(
           return { consume: true };
         }
         if (pressed(data, "app.clipboard.pasteImage")) {
-          void pasteInput(deps.readClipboard ?? readClipboardInput);
+          void pasteInput(ctx, () => stopped, deps.readClipboard ?? readClipboardInput);
           return { consume: true };
         }
         if (data.startsWith("\x1b[200~") && data.endsWith("\x1b[201~")) {
           const pasted = data.slice(6, -6);
           // 上一次输入还在读图时当普通文字放进输入框,不丢掉。
           if (!ctx.inputReading && isImagePath(pasted)) {
-            void pasteInput(async () => ({ text: pasted }));
+            void pasteInput(
+              ctx,
+              () => stopped,
+              async () => ({ text: pasted }),
+            );
             return { consume: true };
           }
           return { data: `\x1b[200~${cleanPasteText(pasted)}\x1b[201~` };
         }
         if (pressed(data, "app.images")) {
-          let selected = 0;
-          ctx.dialog.open({
-            invalidate() {},
-            render(width) {
-              const line = (s: string) => truncateToWidth(s, Math.max(1, width - 2));
-              const count = Math.max(1, terminal.rows - 8);
-              const start = Math.max(0, selected - count + 1);
-              return [
-                line(
-                  ` Draft images · ${ctx.draftImages.length} attached · ${K.enter} sends from editor`,
-                ),
-                "",
-                ...ctx.draftImages.slice(start, start + count).map((image, index) => {
-                  const i = start + index;
-                  const text = ` ${selected === i ? G.cursor : " "} ${i + 1}. ${image.name ?? image.mimeType} · ${imageBytes(image)} bytes`;
-                  return line(selected === i ? selectedText(text) : c.text(text));
-                }),
-                ...(ctx.draftImages.length ? [] : [" No images attached."]),
-                "",
-                ` ${K.move} select · ${keyLabel("app.list.remove")} remove · ${K.esc} back`,
-              ];
-            },
-            handleInput(key) {
-              if (pressed(key, "tui.select.cancel")) ctx.dialog.close();
-              else if (pressed(key, "tui.select.up")) selected = Math.max(0, selected - 1);
-              else if (pressed(key, "tui.select.down"))
-                selected = Math.min(ctx.draftImages.length - 1, selected + 1);
-              else if (pressed(key, "app.list.remove")) {
-                ctx.draftImages = ctx.draftImages.filter((_, i) => i !== selected);
-                selected = Math.max(0, Math.min(selected, ctx.draftImages.length - 1));
-                deps.inputs?.setDraft(editor.getExpandedText(), ctx.draftImages);
-              }
-              tui.requestRender();
-            },
-          });
+          openDraftImages(ctx);
           return { consume: true };
         }
       }
@@ -1870,7 +1730,11 @@ export function createTuiApp(
         // 搜索框开着时这一下是关它,不动草稿。
         // 确认框开着时再按一次就是确认:连按两次退出。
         else if (quitPrompt) ctx.exit();
-        else if (!(isViewportTUI(tui) && tui.dismissSearch()) && !clearDraft()) askToQuit();
+        else if (
+          !(isViewportTUI(tui) && tui.dismissSearch()) &&
+          !(draftInFront() && clearDraft(ctx))
+        )
+          askToQuit();
         return { consume: true };
       }
       if (exiting) {
@@ -1894,177 +1758,9 @@ export function createTuiApp(
         tui.requestRender();
         return { consume: true };
       }
-      if (pressed(data, "app.history.search")) {
-        if (ctx.inspector.overlay || ctx.dialog.overlay) return undefined;
-        openInputHistory(ctx);
-        return { consume: true };
-      }
-      if (pressed(data, "app.palette")) {
-        if (ctx.inspector.overlay) return undefined;
-        if (ctx.dialog.overlay) ctx.dialog.close();
-        else openPalette(ctx);
-        return { consume: true };
-      }
-      if (pressed(data, "app.inspector")) {
-        if (ctx.dialog.overlay) return undefined;
-        if (ctx.inspector.overlay) ctx.inspector.close();
-        else {
-          ctx.inspector.open();
-          // 主屏已选请求时直接查看它的接收内容,不再让用户在列表里重复定位。
-          const step = ctx.steps[ctx.view.selectedStep ?? -1];
-          if (step) inspector.showRequest(step.n, 6);
-          tui.requestRender();
-        }
-        return { consume: true };
-      }
-      if (pressed(data, "app.context")) {
-        if (ctx.dialog.overlay) return undefined;
-        // Alt+E:上下文工作台。账簿光标停在某一步时,落在那一步的消息上;再按一次关。
-        if (ctx.inspector.overlay && inspector.currentMode === "composition") {
-          ctx.inspector.close();
-          return { consume: true };
-        }
-        if (!ctx.inspector.overlay) ctx.inspector.open();
-        const step =
-          ctx.view.selectedStep !== undefined ? ctx.steps[ctx.view.selectedStep] : undefined;
-        inspector.showComposition(step ? step.requestIndex : undefined);
-        tui.requestRender();
-        return { consume: true };
-      }
+      if (viewKey(ctx, data)) return { consume: true };
       if (ctx.inspector.overlay || ctx.dialog.overlay) return undefined; // 检视器或对话框打开时,其余按键归它们
-      // 明确作为聊天的前缀文字不经过编辑器的提交前清空,否则 onChange 会重置选择。
-      if (
-        pressed(data, "tui.input.submit") &&
-        !editor.isShowingAutocomplete() &&
-        ctx.view.shellAsText &&
-        shellInput(editor.getExpandedText())
-      ) {
-        editor.onSubmit?.(editor.getExpandedText());
-        return { consume: true };
-      }
-      if (pressed(data, "app.shell.scope") && shellDraft(ctx)) {
-        toggleShellScope(ctx);
-        return { consume: true };
-      }
-      if (
-        pressed(data, "app.interrupt") &&
-        !work.busy &&
-        !editor.isShowingAutocomplete() &&
-        shellDraft(ctx)
-      ) {
-        ctx.view.shellAsText = true;
-        tui.requestRender();
-        return { consume: true };
-      }
-      if (pressed(data, "app.message.followUp")) {
-        if (ctx.inputReading) {
-          ctx.note(said("Still preparing your input; send after it is ready."));
-          return { consume: true };
-        }
-        // 后续留言:不打断当前步,等模型不再调工具时才给它。空闲时与普通提交等价。
-        const text = editor.getExpandedText().trim();
-        if (!text && !ctx.draftImages.length) return { consume: true };
-        editor.addToHistory(text);
-        if (text.startsWith("/")) {
-          void command(ctx, text, { deliverAs: "followUp" });
-        } else void submit(ctx, text, { deliverAs: "followUp" });
-        return { consume: true };
-      }
-      if (pressed(data, "app.message.dequeue")) {
-        dequeueInputs();
-        return { consume: true };
-      }
-      if (pressed(data, "app.model.select")) {
-        void command(ctx, "/model");
-        return { consume: true };
-      }
-      if (pressed(data, "app.model.cycleForward") || pressed(data, "app.model.cycleBackward")) {
-        void cycleModel(ctx, pressed(data, "app.model.cycleForward") ? 1 : -1);
-        return { consume: true };
-      }
-      if (pressed(data, "app.thinking.cycle")) {
-        void cycleEffort(ctx);
-        return { consume: true };
-      }
-      if (pressed(data, "app.message.copy")) {
-        copyLastReply(ctx);
-        return { consume: true };
-      }
-      if (pressed(data, "app.tools.expand")) {
-        toggleFold(ctx);
-        return { consume: true };
-      }
-      // 翻页归终端引擎;请求选择使用修饰键,不覆盖正文阅读或菜单翻页。
-      if (pressed(data, "app.request.previous") || pressed(data, "app.request.next")) {
-        selectStep(ctx, pressed(data, "app.request.previous") ? -1 : 1);
-        return { consume: true };
-      }
-      if (
-        pressed(data, "tui.input.submit") &&
-        editor.getText() === "" &&
-        !ctx.draftImages.length &&
-        !editor.isShowingAutocomplete() &&
-        ctx.view.selectedStep !== undefined
-      ) {
-        toggleSelectedStep(ctx);
-        return { consume: true };
-      }
-      if (
-        pressed(data, "app.interrupt") &&
-        !editor.isShowingAutocomplete() &&
-        (ctx.view.selectedStep !== undefined || (scroll && !scroll.isFollowingEnd))
-      ) {
-        clearStepSelection(ctx);
-        scroll?.scrollToEnd();
-        tui.requestRender();
-        return { consume: true };
-      }
-      if (pressed(data, "app.thinking.toggle")) {
-        toggleReasoning(ctx);
-        return { consume: true };
-      }
-      // 正在读图或缩放:先停下这一步,运行中的回合不受影响,再按一次才打断它。
-      if (pressed(data, "app.interrupt") && ctx.inputReading && !editor.isShowingAutocomplete()) {
-        ctx.inputReading.abort();
-        return { consume: true };
-      }
-      if (pressed(data, "app.interrupt") && work.busy && !editor.isShowingAutocomplete()) {
-        // 等着送出的消息回到输入框,改完再发;更早就暂停着的不动,仍在 /session inputs 里。
-        const waiting = agent.pending.filter((item) => !item.custom && !item.paused);
-        work.interrupt();
-        if (waiting.length) dequeueInputs(waiting);
-        return { consume: true };
-      }
-      // /review 的审查者不占运行周期:空闲时的 Esc 停下它,没有发现进对话。
-      if (pressed(data, "app.interrupt") && !editor.isShowingAutocomplete() && stopCodeReview(ctx))
-        return { consume: true };
-      // 目标评估不占运行周期:空闲时的 Esc 取消它并暂停目标。
-      // 这一下 Esc 的意思是“在我下一条消息之前别再自动开工”:与 Esc 停下一轮同样撤销自动接续,循环一并暂停。
-      if (
-        pressed(data, "app.interrupt") &&
-        !editor.isShowingAutocomplete() &&
-        ctx.goal?.interrupt()
-      ) {
-        agent.pauseBackground();
-        ctx.loops?.pause();
-        return { consume: true };
-      }
-      // 空闲、输入为空:半秒内连按两次 Esc 打开会话树。上面各支用掉的 Esc 不算第一下。
-      if (
-        pressed(data, "app.interrupt") &&
-        (deps.doubleEscape ?? "tree") === "tree" &&
-        !editor.isShowingAutocomplete() &&
-        editor.getText().trim() === "" &&
-        !ctx.draftImages.length
-      ) {
-        const at = Date.now();
-        if (at - lastEscapeAt < 500) {
-          lastEscapeAt = 0;
-          openHistoryTree(ctx);
-          return { consume: true };
-        }
-        lastEscapeAt = at;
-      }
+      if (mainScreenKey(ctx, data, lastEscape)) return { consume: true };
       return data === originalData ? undefined : { data };
     });
 
@@ -2158,11 +1854,7 @@ export function createTuiApp(
       },
       setActiveTools(names) {
         if (!ctx.active()) return;
-        const off = ctx.slots.disabledTools;
-        off.clear();
-        for (const tool of ctx.tools) if (!names.includes(tool.name)) off.add(tool.name);
-        applyTools(ctx);
-        ctx.slots.lateTools.only(names);
+        onlyTools(ctx, names);
         ctx.updateStatus();
       },
       lateTools: ctx.slots.lateTools,

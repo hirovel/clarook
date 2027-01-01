@@ -12,7 +12,7 @@ import type { ModelConfig, ProviderConfig } from "../src/config.js";
 import { loadConfig } from "../src/config.js";
 import { toolDefinitionTokens } from "../src/context.js";
 import { fmtCost } from "../src/cost.js";
-import { now } from "../src/events.js";
+import { type AgentEvent, now } from "../src/events.js";
 import { EventLog } from "../src/log.js";
 import { errorMessage } from "../src/providers/errors.js";
 import { unresolvedCalls } from "../src/recovery.js";
@@ -122,7 +122,6 @@ import { installedVersion, UPDATE_COMMAND } from "./update-check.js";
 
 // ---------- 提交 ----------
 
-/** 原始输入与生成消息共用接纳条件,读取附件前就拒绝不可接纳的提交。 */
 /** 现在收不了一条消息时说明原因并返回 true。提交与 /goal 共用:目标只在条件发得出去时才设。 */
 function submitRefused(ctx: TuiContext): boolean {
   if (inputBlocked(ctx)) return true;
@@ -138,6 +137,7 @@ function submitRefused(ctx: TuiContext): boolean {
   return false;
 }
 
+/** 原始输入与生成消息共用接纳条件,读取附件前就拒绝不可接纳的提交。 */
 function inputBlocked(ctx: TuiContext): boolean {
   if (ctx.work.preparing) {
     ctx.note(
@@ -633,8 +633,7 @@ export async function cycleModel(ctx: TuiContext, step: 1 | -1): Promise<void> {
     const { providerName, model } = ctx.model.info;
     const next = nextInCycle(modelCycle ?? [], settings, `${providerName}/${model}`, step);
     if (!next) ctx.note(c.subtle("· Only one model to cycle through"));
-    else if (useModel(ctx, next.name, false) && next.effort)
-      ctx.note(await setEffort(ctx, next.effort));
+    else if (useModel(ctx, next.name, false) && next.effort) ctx.note(setEffort(ctx, next.effort));
   } catch (error) {
     ctx.note(failed(`${errorMessage(error)}`));
   }
@@ -837,6 +836,15 @@ function unsentReason(tool: Tool, declared: readonly Tool[]): string {
   return "called from codemode scripts (codemode.mode is only)";
 }
 
+/** 只留这些工具;点了名还没连上的,连上后照样留着。 */
+export function onlyTools(ctx: TuiContext, names: readonly string[]): void {
+  const off = ctx.slots.disabledTools;
+  off.clear();
+  for (const tool of ctx.tools) if (!names.includes(tool.name)) off.add(tool.name);
+  applyTools(ctx);
+  ctx.slots.lateTools.only(names);
+}
+
 async function toolsCommand(ctx: TuiContext, arg: string): Promise<void> {
   const off = ctx.slots.disabledTools;
   const [sub = "", ...names] = arg.split(/\s+/).filter(Boolean);
@@ -851,18 +859,16 @@ async function toolsCommand(ctx: TuiContext, arg: string): Promise<void> {
       );
       return;
     }
-    if (sub === "only") {
-      off.clear();
-      for (const t of ctx.tools) if (!names.includes(t.name)) off.add(t.name);
-    } else
+    if (sub === "only") onlyTools(ctx, names);
+    else {
       for (const n of names)
         if (sub === "off") off.add(n);
         else {
           off.delete(n);
           late.allow(n);
         }
-    applyTools(ctx);
-    if (sub === "only") late.only(names);
+      applyTools(ctx);
+    }
     ctx.note(said(`tools ${ctx.slots.state.tools}; applies from the next request`));
     return;
   }
@@ -994,6 +1000,11 @@ export function argumentCompletions(
     }),
   };
 }
+
+/** 导出与分享的页面里,扩展画的工具结果;没有扩展渲染时不给。 */
+const toolViews = (ctx: TuiContext, events: readonly AgentEvent[]) =>
+  ctx.deps.toolRenderers &&
+  renderToolViews(events, ctx.deps.toolRenderers, extensionView(ctx), ctx.cwd);
 
 /** ask:从选单里进来的,新建会话时问用哪一份设置;打字形态不问。续接只在选择器里按动作键时问。 */
 async function sessionCommand(ctx: TuiContext, arg: string, ask = false): Promise<void> {
@@ -1144,9 +1155,7 @@ async function sessionCommand(ctx: TuiContext, arg: string, ask = false): Promis
       const file = resolve(ctx.cwd, destination);
       // 在实际写入前固定已提交前缀;随后到达的事件属于下一份导出。
       const events = ctx.log.events;
-      const views = ctx.deps.toolRenderers
-        ? renderToolViews(events, ctx.deps.toolRenderers, extensionView(ctx), ctx.cwd)
-        : undefined;
+      const views = toolViews(ctx, events);
       await writeSessionHtml(
         events,
         file,
@@ -1165,9 +1174,7 @@ async function sessionCommand(ctx: TuiContext, arg: string, ask = false): Promis
         return;
       }
       const events = ctx.log.events;
-      const views = ctx.deps.toolRenderers
-        ? renderToolViews(events, ctx.deps.toolRenderers, extensionView(ctx), ctx.cwd)
-        : undefined;
+      const views = toolViews(ctx, events);
       // 上传是对外发布:页面先生成,用户看过去向、大小和内容计数再决定。先给全文,Esc 之后再问。
       ctx.showLoader("Preparing share");
       try {
@@ -1386,7 +1393,6 @@ export function codeBlocks(text: string): string[] {
   return out;
 }
 
-/** /copy [N]:上一条回复,或它的第 N 个代码块;没给 N 而有代码块时选。写进系统剪贴板(OSC 52)。 */
 function lastReply(ctx: TuiContext): string | undefined {
   const last = [...ctx.log.events].reverse().find((e) => e.type === "assistant/message" && e.text);
   if (last?.type === "assistant/message") return last.text;
@@ -1405,6 +1411,7 @@ export function copyLastReply(ctx: TuiContext): void {
   if (text !== undefined) copyToClipboard(ctx, text, "the last reply");
 }
 
+/** /copy [N]:上一条回复,或它的第 N 个代码块;没给 N 而有代码块时选。写进系统剪贴板(OSC 52)。 */
 async function copyCommand(ctx: TuiContext, arg: string): Promise<void> {
   const reply = lastReply(ctx);
   if (reply === undefined) return;
@@ -1641,7 +1648,6 @@ export function openPalette(ctx: TuiContext): void {
 
 // ---------- 设置(/settings) ----------
 
-/** /settings:无参数开全屏设置表;/settings key 定位到那一行;/settings key value 直接落。 */
 async function extensionFlagSetting(
   ctx: TuiContext,
   flag: import("./extensions.js").LoadedExtensionFlag,
@@ -1780,6 +1786,7 @@ async function mcpSettingsCommand(
   ctx.updateStatus();
 }
 
+/** /settings:无参数开全屏设置表;/settings key 定位到那一行;/settings key value 直接落。 */
 async function settingsCommand(ctx: TuiContext, arg: string): Promise<void> {
   const [key = "", ...rest] = arg.trim().split(/\s+/);
   if (key === "mcp") {

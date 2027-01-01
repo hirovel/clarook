@@ -23,7 +23,7 @@ import { failed, said } from "./tui-format.js";
 /** 每个会话日志同一时间至多一次 /review;phase 给状态栏用。 */
 const running = new WeakMap<EventLog, { abort: AbortController; phase: "git" | "review" }>();
 
-export const REVIEW_USAGE = "Usage: /review [base REF] [what to focus on] [-- PATH…]";
+const REVIEW_USAGE = "Usage: /review [base REF] [what to focus on] [-- PATH…]";
 
 /**
  * base REF 只认第一个词;其余文字是给审查者的关注点。第一个单独的 -- 之后都是路径,

@@ -45,8 +45,7 @@ export const FOLD_HEAD = 5;
 export const PULSE_STEPS = 10;
 /** 子 agent 尾窗保留的行数。 */
 export const CHILD_TAIL = 3;
-/** 引导线:子 agent 的每一行都带它,一眼分清层级;不是框线。 */
-/** 子会话引导线;颜色随当前主题,所以每次取用时生成。 */
+/** 引导线:子 agent 的每一行都带它,一眼分清层级;不是框线。颜色随当前主题,所以每次取用时生成。 */
 export const guide = (): string => `  ${c.subtle("┆")} `;
 
 /** 子 agent 视图的三态:尾窗(缺省)→ 全部 → 仅进度。 */
@@ -150,11 +149,8 @@ export type Prediction = { tokens: number; kept: boolean };
 export type RequestState = {
   count: number;
   lastIndex: number;
-  /** 启动时日志里最后一个 request 事件的下标;回放时之前的请求卡只画两行。之后的新请求都比它大。 */
-  finalRequestIndex: number;
   /** 最近一次正常步(非压缩)的 request 事件下标。 */
   lastTurnIndex: number;
-  lastCompactionIndex: number;
   providersAt: Map<number, Provider>;
   /** 相同消息正文前缀的粗估与前缀是否整段保留;与实际 usage 分开,不代表缓存命中。 */
   predictedAt: Map<number, Prediction>;

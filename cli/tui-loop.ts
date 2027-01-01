@@ -1,14 +1,14 @@
 // /loop 的界面:命令、列表浮层、状态栏的一行。控制器在 loop.ts,这里只读它的状态与日志里的事实。
-import { costOf, fmtCostApprox } from "../src/cost.js";
 import { errorMessage } from "../src/providers/errors.js";
 import { commandCatalogue, commandParts, expandEntry } from "./command-catalogue.js";
-import { fmtTok, plural } from "./inspector-format.js";
+import { plural } from "./inspector-format.js";
 import { fmtWait, type LoopSpec, type LoopState, parseLoop } from "./loop.js";
 import { textReview } from "./session-view.js";
 import { c } from "./theme.js";
 import { hangLine } from "./tui-block.js";
 import type { TuiContext } from "./tui-context.js";
 import { failed, plainDisplayText, said } from "./tui-format.js";
+import { spendParts } from "./tui-spend.js";
 
 const USAGE =
   "Usage: /loop INTERVAL PROMPT starts a loop (5m, 2h; 60s to 24h) · /loop lists them · /loop stop [N] stops one or all";
@@ -23,27 +23,8 @@ function spend(ctx: TuiContext, loop: Readonly<LoopState>): string {
       if (e?.type === "request" && e.reason !== "side") requests.add(i);
     }
   if (!requests.size) return "no requests yet";
-  let input = 0;
-  let output = 0;
-  let cost: number | undefined = 0;
-  let receipts = 0;
-  for (const e of events) {
-    if (e.type !== "request/usage" || !requests.has(e.request) || !e.usage) continue;
-    receipts++;
-    input += e.usage.inputTokens;
-    output += e.usage.outputTokens;
-    const request = events[e.request];
-    const price =
-      request?.type === "request"
-        ? ctx.priceFor(request.provider ? `${request.provider}/${request.model}` : request.model)
-        : undefined;
-    cost = price && cost !== undefined ? cost + costOf(e.usage, price) : undefined;
-  }
-  const parts = [`${plural(requests.size, "request")}`];
-  if (receipts) parts.push(`${fmtTok(input)} tokens in`, `${fmtTok(output)} out`);
-  // 有请求没报用量时不给金额,不猜。
-  if (cost !== undefined && receipts === requests.size) parts.push(fmtCostApprox(cost));
-  return parts.join(" · ");
+  const { tokens, cost } = spendParts(ctx, events, requests);
+  return [plural(requests.size, "request"), ...tokens, ...cost].join(" · ");
 }
 
 function when(ctx: TuiContext, loop: Readonly<LoopState>): string {

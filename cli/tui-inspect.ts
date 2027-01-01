@@ -329,7 +329,7 @@ function largestAdditions(events: readonly AgentEvent[], width: number): string[
 }
 
 /** /inspect usage:上下文、会话合计、各会话、未命中、最大的几次增量、提示词分段、没调用过的定义;说明在每节的数字之后。 */
-export function renderContext(ctx: TuiContext, width: number): string {
+function renderContext(ctx: TuiContext, width: number): string {
   const { log } = ctx;
   const b = contextBreakdown(log.events, ctx.model.contextWindow, ctx.agent.declaredTools);
   const lines = [

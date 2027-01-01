@@ -114,7 +114,7 @@ type Layout = {
 type State = { layout?: Layout; cursor: number; offset: number; anchor?: number | undefined };
 
 export class DiffView implements Component {
-  private current: number;
+  private current = 0;
   private readonly states: State[];
   private input: { field: Input; at: string; save: (text: string) => void } | undefined;
   /** 正文的宽度与高度,画的时候才知道。 */
@@ -133,9 +133,7 @@ export class DiffView implements Component {
       check: () => void;
       insert: () => void;
     },
-    start = 0,
   ) {
-    this.current = start;
     this.states = pages.map(() => ({ cursor: -1, offset: 0 }));
   }
 

@@ -203,7 +203,7 @@ export function compareInputs(
         const afterBlock = afterBlocks[block];
         beforeText = beforeBlock?.type === "text" ? beforeBlock.text : "";
         afterText = afterBlock?.type === "text" ? afterBlock.text : "";
-      } else block = undefined;
+      }
     }
     let sameChars = 0;
     while (sameChars < Math.min(beforeText.length, afterText.length)) {

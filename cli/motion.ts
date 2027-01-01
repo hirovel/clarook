@@ -109,7 +109,7 @@ export function workLabel(
  * 按位置着色:新字到达时它自然往前走。sinceMs 是距上一次到字的时间,停顿时墨迹在 DRY_MS 内变干,
  * 不会一直淡着。只处理一行里的可见文字,行尾的填充空格不动。
  */
-export const DRY_MS = 450;
+const DRY_MS = 450;
 export function inkTail(line: string, sinceMs = 0): string {
   const wet = 1 - easeOut(sinceMs / DRY_MS);
   if (wet <= 0 || currentTheme().ansi) return line;

@@ -6,9 +6,9 @@ import { defaultConfigPath, type Preset, updateConfig } from "../src/config.js";
 import { estimateTokens } from "../src/context.js";
 import { now } from "../src/events.js";
 import { type CompactionTiming, queueToTurnEnd, steer } from "../src/loop.js";
-import { EFFORT_LEVELS, parseEffort } from "../src/provider.js";
+import { EFFORT_LEVELS, type EffortLevel, parseEffort } from "../src/provider.js";
 import { errorMessage } from "../src/providers/errors.js";
-import { PART_SLOTS, parseSetting, type SettingDef, settingDef } from "../src/settings.js";
+import { PART_SLOTS, parseSetting, settingDef } from "../src/settings.js";
 import { isCompactionTrigger, parsePreservation } from "./bootstrap.js";
 import { summaryLine } from "./cards.js";
 import { commandParts } from "./command-catalogue.js";
@@ -31,7 +31,6 @@ import { displayContextWindow, type TuiContext } from "./tui-context.js";
 import { failed } from "./tui-format.js";
 import type { PickRow } from "./tui-list-picker.js";
 import { choose, menuHint, title, valueRows } from "./tui-menu.js";
-import { applySettingNow } from "./tui-settings.js";
 import { TextEditor } from "./tui-text-editor.js";
 
 // ---------- 槽的当前形态与切换 ----------
@@ -51,7 +50,7 @@ export function initialSlotState(deps: TuiAppDeps): Record<string, string> {
   };
 }
 
-export function recordSlot(ctx: TuiContext, slot: string, value: string): void {
+function recordSlot(ctx: TuiContext, slot: string, value: string): void {
   // 触发模式与时机由 compaction 持有,不另存一份运行值。
   if (slot !== "compactionTrigger" && slot !== "compactionTiming") ctx.slots.state[slot] = value;
   ctx.log.append({ type: "session/slot", at: now(), slot, value });
@@ -563,17 +562,23 @@ export async function setCommand(ctx: TuiContext, arg: string): Promise<void> {
 }
 
 /** app.thinking.cycle:auto → 模型声明的各级(没声明就全部)→ auto。 */
-export async function cycleEffort(ctx: TuiContext): Promise<void> {
+export function cycleEffort(ctx: TuiContext): void {
   const order = ["auto", ...(ctx.model.effortLevels ?? EFFORT_LEVELS)];
   const next = order[(order.indexOf(ctx.agent.effort ?? "auto") + 1) % order.length] as string;
-  ctx.note(await setEffort(ctx, next));
+  ctx.note(setEffort(ctx, next));
+}
+
+/** 改强度的运行值;设置页与 /set effort 都走这里。 */
+export function applyEffort(ctx: TuiContext, level: EffortLevel | undefined): void {
+  ctx.agent.setEffort(level);
+  ctx.updateStatus();
 }
 
 /** 强度级别:缺省不传;设了就记进每条 request 事件,下一请求生效。 */
-export async function setEffort(ctx: TuiContext, arg: string): Promise<string> {
+export function setEffort(ctx: TuiContext, arg: string): string {
   const levels = ctx.model.effortLevels;
   if (arg === "auto") {
-    await applySettingNow(ctx, settingDef("effort") as SettingDef, undefined);
+    applyEffort(ctx, undefined);
     return c.muted("· effort omitted again");
   }
   const level = parseEffort(arg);
@@ -581,7 +586,7 @@ export async function setEffort(ctx: TuiContext, arg: string): Promise<string> {
     return (
       c.danger(`unknown level "${arg}"`) + c.subtle(`  options: ${EFFORT_LEVELS.join(" ")} auto`)
     );
-  await applySettingNow(ctx, settingDef("effort") as SettingDef, level);
+  applyEffort(ctx, level);
   const clamped =
     levels && !levels.includes(level)
       ? c.subtle(` · this model declares ${levels.join("/")}; clamped down when sending`)

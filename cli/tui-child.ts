@@ -75,10 +75,13 @@ export class ChildView {
   }
 
   get running(): boolean {
-    const run = this.info.run
-      ? this.ctx.deps.tasks?.runs().find((item) => item.run === this.info.run)
-      : undefined;
-    return this.finishedAt === undefined && isActiveTask(run ?? this.info.state);
+    return this.finishedAt === undefined && isActiveTask(this.run ?? this.info.state);
+  }
+
+  /** 任务表里的这次运行;不归任务表管的子会话没有。 */
+  private get run() {
+    const { run } = this.info;
+    return run ? this.ctx.deps.tasks?.runs().find((item) => item.run === run) : undefined;
   }
 
   private absorb(e: AgentEvent, cwd: string | undefined): void {
@@ -123,9 +126,7 @@ export class ChildView {
   }
 
   refresh(): void {
-    const run = this.info.run
-      ? this.ctx.deps.tasks?.runs().find((item) => item.run === this.info.run)
-      : undefined;
+    const { run } = this;
     if (run?.endedAt && this.finishedAt === undefined) {
       this.finish(Date.parse(run.endedAt));
       return;

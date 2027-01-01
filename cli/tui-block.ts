@@ -20,7 +20,7 @@ const GUIDE_PLAIN = "  ┆ ";
 const MARK = /^[›»└✓✗≈✎≡◇?●•·] /;
 
 /** 一行的悬挂缩进列数。 */
-export function hangingIndent(plain: string): number {
+function hangingIndent(plain: string): number {
   if (plain.startsWith(GUIDE_PLAIN)) return GUIDE_PLAIN.length;
   const leading = plain.length - plain.trimStart().length;
   if (leading > 0) return leading;

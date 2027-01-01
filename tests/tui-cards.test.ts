@@ -285,6 +285,36 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
     unpriced.stop();
   });
 
+  it("记了供应商的用量按它自己的供应商查价:当前模型退回启动时的价格,同名的别家模型不借它的", async () => {
+    const at = "2026-01-01T00:00:00.000Z";
+    const usage = { inputTokens: 1000, outputTokens: 0 };
+    const log = new EventLog();
+    log.append({ type: "usage", at, kind: "cache-warm", model: "m", provider: "p", usage });
+    log.append({ type: "usage", at, kind: "cache-warm", model: "m", provider: "other", usage });
+    const request = log.events.length;
+    log.append({
+      type: "request",
+      at,
+      model: "m",
+      provider: "p",
+      messages: 1,
+      tools: [],
+      estimatedTokens: 1000,
+      reason: "side",
+    });
+    log.append({ type: "request/usage", at, request, model: "m", provider: "p", usage });
+    const payload = { question: "q", model: "p/m", answer: "a", request };
+    log.append({ type: "ext/event", at, source: "btw", kind: "answer", payload });
+    const { app } = bootB(scriptedB([]), { price: { input: 1, output: 1 } }, log);
+    const warmed = doc(app)
+      .split("\n")
+      .filter((line) => line.includes("cache warmed"));
+    expect(warmed.map((line) => line.includes("$0.001"))).toEqual([true, false]);
+    await app.command("/btw");
+    expect(app.dialogLines().map(stripAnsi).join("\n")).toContain("0 out · ≈$0.001");
+    app.stop();
+  });
+
   it("一个完整 turn:用户消息、工具调用与结果、流式回复、状态栏全部呈现且不重复", async () => {
     const { app, term } = boot(
       scriptedStream([

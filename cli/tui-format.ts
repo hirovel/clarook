@@ -63,7 +63,7 @@ export function brief(task: string): string {
 }
 
 /** 参数摘要的单行上限;超过时尾部用省略号,审批提示据此决定是否补全原文。 */
-export const ARG_SUMMARY_MAX = 160;
+const ARG_SUMMARY_MAX = 160;
 
 /** 缺省只给摘要文字;路径显示传入当时目录,未知根仅为绝对路径生成链接。 */
 export function formatArgs(args: unknown, location?: { cwd: string | undefined }): string {
@@ -132,7 +132,7 @@ function diffText(lines: DiffLine[]): string[] {
 /**
  * 带行号的改动段,编辑卡片与 /diff 共用:行号右对齐、最淡色,增行与上下文写新行号,删行写旧行号;段与段之间一行 …。
  */
-export function numberedText(parts: NumberedLine[][]): string[] {
+function numberedText(parts: NumberedLine[][]): string[] {
   const digits = lineDigits(parts);
   return parts.flatMap((part, i) => [
     ...(i > 0 ? [hunkGap(digits)] : []),

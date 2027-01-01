@@ -6,7 +6,7 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { estimateTokens } from "../src/context.js";
-import { costOf, fmtCost, type Price } from "../src/cost.js";
+import { costOf, fmtCost } from "../src/cost.js";
 import { type AgentEvent, isConversationRequest, isSideRequest } from "../src/events.js";
 import { history } from "../src/history.js";
 import { type ImageInput, imageSummary } from "../src/images.js";
@@ -87,6 +87,7 @@ import {
 } from "./tui-format.js";
 import { followRoute } from "./tui-route.js";
 import { shellScope } from "./tui-shell.js";
+import { requestPrice } from "./tui-spend.js";
 import { cacheTtlMs } from "./tui-status.js";
 import { autoFold, beginStep, refreshStep } from "./tui-steps.js";
 import {
@@ -103,7 +104,7 @@ import {
 } from "./ui/index.js";
 
 /** 散文的最大行宽(列):再宽的屏幕上一行也不超过它,读起来不累;代码与工具输出不受它管。 */
-export const PROSE_WIDTH = 96;
+const PROSE_WIDTH = 96;
 /** 正文列:标记列两格。 */
 const CONTENT = "  ";
 
@@ -622,17 +623,6 @@ function toolRenderRow(ctx: TuiContext, event: number, callId: string): ToolRend
   return row;
 }
 
-/** 一次请求所用模型的价格:与用量累计同一个键,当前模型再退回启动时带来的价格。 */
-function requestPrice(
-  ctx: TuiContext,
-  request: Extract<AgentEvent, { type: "request" }>,
-): Price | undefined {
-  return (
-    ctx.priceFor(request.provider ? `${request.provider}/${request.model}` : request.model) ??
-    ctx.priceFor(request.model)
-  );
-}
-
 function cacheMissLine(miss: CacheMiss): string {
   const parts = [
     `re-read ~${fmtTok(miss.tokens)} tokens${miss.cost !== undefined ? ` ≈ ${fmtCost(miss.cost)}` : ""}`,
@@ -989,8 +979,7 @@ function renderRequest(
     };
   });
   const conversation = isConversationRequest(e);
-  if (e.reason === "compaction") req.lastCompactionIndex = index;
-  else if (conversation) req.lastTurnIndex = index;
+  if (conversation) req.lastTurnIndex = index;
   if (laterTurn(events, index)) {
     // 回放的旧步:之后还有正常请求,说明只在这一步展开时才算;后一步的比较基线也按需投影。
     transcript.addChild(new Block(() => note() ?? ""));
@@ -1202,12 +1191,144 @@ function repeatedDecision(events: readonly AgentEvent[], index: number): boolean
   return false;
 }
 
+/** 扩展与内置功能自记的事件:扩展给了渲染就用它的,审查结论画成卡片,其余一行说明。 */
+function renderExtension(ctx: TuiContext, e: Extract<AgentEvent, { type: "ext/event" }>): void {
+  const renderer = ctx.deps.entryRenderers?.[e.kind];
+  if (renderer) {
+    renderExtensionBody(
+      ctx,
+      (view) => renderer(e, view),
+      () => [
+        plainDisplayText(`${e.source}: ${e.kind}`),
+        plainDisplayText(JSON.stringify(e.payload)),
+      ],
+    );
+    return;
+  }
+  if (e.source === "shell" && e.kind === "start") {
+    renderUser(
+      ctx,
+      `User shell · ${shellScope(e.payload.excludeFromContext === true)}\n${e.payload.excludeFromContext ? "!!" : "!"}${String(e.payload.command)}\nCwd: ${String(e.payload.cwd)}`,
+    );
+    ctx.view.afterUser = false;
+    return;
+  }
+  // 审查结论是一张卡片:标题一行,清单逐项在下面,与工具结果一样按设置折起。
+  const card = e.kind === "verdict" || e.kind === "code-findings" ? reviewCard(e) : undefined;
+  // 结论记着审查者是哪个子会话:末行写它这次运行的请求读数,与 /tasks、子卡片同一份。
+  const reviewer =
+    card && typeof e.payload.child === "string"
+      ? ctx.deps.tasks
+          ?.runs()
+          .filter((run) => run.id === e.payload.child)
+          .at(-1)
+      : undefined;
+  const spent = reviewer ? runUsage(ctx, reviewer) : "";
+  // 标记跟着结论走:通过 ✓,有异议 ✗;不算工具错误,不带 error 字样。
+  if (card?.rows.length) {
+    const rec = {
+      name: card.title,
+      content: [
+        {
+          type: "text" as const,
+          text: [...card.rows, ...(spent ? [`Reviewer: ${spent}`] : [])].join("\n"),
+        },
+      ],
+      isError: false,
+    };
+    const fold = new Fold(ctx);
+    const node = resultBlock(fold, () =>
+      resultLines(rec, resultOptions(ctx, fold, rec))
+        .join("\n")
+        .replace(c.muted(G.ok), card.ok ? c.muted(G.ok) : c.danger(G.err)),
+    );
+    fold.add(node, 1);
+    // 结论挂在根上,不属于哪一步:那一步折起之后,审查的结果仍然看得见。
+    ctx.root.addChild(node);
+    if (e.kind === "verdict" && e.payload.status === "objected" && !e.payload.held)
+      ctx.view.reviewFeedback = reviewFeedback(String(e.payload.feedback));
+    return;
+  }
+  const r = renderExtEvent(e);
+  // 审查的开始行属于这一步,随它折起;其余说明照旧挂在根上。没审完的结论也写审查者花了多少。
+  if (r && e.source === REVIEW_SOURCE && e.kind === "start")
+    ctx.transcript.addChild(new Block(c[r.tone](plainDisplayText(r.text))));
+  else if (r)
+    ctx.note(c[r.tone](plainDisplayText(`${r.text}${spent ? ` · reviewer ${spent}` : ""}`)));
+}
+
+/** 扩展与内置功能发给模型的消息。 */
+function renderCustomMessage(
+  ctx: TuiContext,
+  e: Extract<AgentEvent, { type: "custom/message" }>,
+): void {
+  // 目标的续跑消息是评估之后自动发的,理由已在上面的评估行里:只留一行说明去向,不画成用户输入。
+  if (e.source === GOAL_SOURCE) {
+    ctx.transcript = ctx.root;
+    ctx.note(said("automated goal message sent to the model · the next round starts"));
+    return;
+  }
+  // /review 的发现:全文已在上面的卡片里,这里只留一行说明它进了对话、没有开新的一轮。
+  if (e.source === REVIEW_SOURCE && e.customType === CODE_REVIEW_TYPE) {
+    ctx.transcript = ctx.root;
+    ctx.note(said("findings added to the conversation as an automated message · no turn started"));
+    return;
+  }
+  const renderer = ctx.deps.messageRenderers?.[e.customType];
+  const fallback = () => [
+    c.muted(plainDisplayText(e.customType)),
+    ...[e.text, imageSummary(e.images)]
+      .filter(Boolean)
+      .join("\n")
+      .split("\n")
+      .map(plainDisplayText),
+  ];
+  // 它是路线上单独的一条,不属于哪一步:选路时要能单独收起。
+  ctx.transcript = ctx.root;
+  if (renderer) renderExtensionBody(ctx, (view) => renderer(e, view), fallback);
+  else ctx.transcript.addChild(new Block(fallback().join("\n")));
+}
+
+/** 策略槽做了什么决定;每个槽一种说法。 */
+function renderDecision(
+  ctx: TuiContext,
+  e: Extract<AgentEvent, { type: "decision" }>,
+  index: number,
+): void {
+  if (e.slot === "termination")
+    // 步数上限停下后再发一条就继续;花费上限(cli/parts.ts 的理由以 cost limit 开头)要先调高才发得出去,
+    // 查不了用量的那种停止调高也没用,不给下一步。
+    ctx.note(
+      said(
+        `stopped · ${plainDisplayText(e.reason)}${!e.reason.startsWith("cost limit") ? " · send to continue" : e.reason.includes("reached") ? " · raise maxCost to continue" : ""}`,
+      ),
+    );
+  if (e.slot === "steering")
+    ctx.note(c.subtle(`· steering: injected ${e.injected} (${e.boundary} boundary)`));
+  if (e.slot === "execution")
+    ctx.note(
+      c.subtle(`· parallel: ${e.parallel} calls at once: ${plainDisplayText(e.tools.join(", "))}`),
+    );
+  if (e.slot === "plan")
+    ctx.note(
+      c.subtle(
+        `· plan restated ${e.reason === "compacted" ? "after compaction" : `after ${e.steps} steps without an update`}`,
+      ),
+    );
+  if (e.slot === "facts") ctx.note(c.subtle(`· ${e.note} changed; told the model`));
+  if (e.slot === "compaction") {
+    // 超过阈值而压不动时每一步都会再试一次:同一轮里同样的结果只写一行,每次都在 /inspect events 里。
+    if (!e.manual && repeatedDecision(ctx.log.events, index)) return;
+    ctx.note(c.notice(`· ${plainDisplayText(compactionDecisionText(e))}`));
+  }
+}
+
 /** 一条事件 → 屏幕。历史回放与实时订阅都走这里。 */
 export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: string): void {
   switch (e.type) {
     case "usage": {
       // 保活的刷新是花了钱的请求,发生一次说一次。
-      const price = ctx.priceFor(e.model);
+      const price = requestPrice(ctx, e);
       const cost = e.usage && price ? ` · ${fmtCost(costOf(e.usage, price))}` : "";
       ctx.transcript.addChild(
         new Block(c.subtle(`· cache warmed${e.note ? ` (${e.note})` : ""}${cost}`)),
@@ -1239,37 +1360,9 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
       renderUser(ctx, [e.text, imageSummary(e.images)].filter(Boolean).join("\n"), e.text);
       addImages(ctx, e.images);
       break;
-    case "custom/message": {
-      if (!e.display) break;
-      // 目标的续跑消息是评估之后自动发的,理由已在上面的评估行里:只留一行说明去向,不画成用户输入。
-      if (e.source === GOAL_SOURCE) {
-        ctx.transcript = ctx.root;
-        ctx.note(said("automated goal message sent to the model · the next round starts"));
-        break;
-      }
-      // /review 的发现:全文已在上面的卡片里,这里只留一行说明它进了对话、没有开新的一轮。
-      if (e.source === REVIEW_SOURCE && e.customType === CODE_REVIEW_TYPE) {
-        ctx.transcript = ctx.root;
-        ctx.note(
-          said("findings added to the conversation as an automated message · no turn started"),
-        );
-        break;
-      }
-      const renderer = ctx.deps.messageRenderers?.[e.customType];
-      const fallback = () => [
-        c.muted(plainDisplayText(e.customType)),
-        ...[e.text, imageSummary(e.images)]
-          .filter(Boolean)
-          .join("\n")
-          .split("\n")
-          .map(plainDisplayText),
-      ];
-      // 它是路线上单独的一条,不属于哪一步:选路时要能单独收起。
-      ctx.transcript = ctx.root;
-      if (renderer) renderExtensionBody(ctx, (view) => renderer(e, view), fallback);
-      else ctx.transcript.addChild(new Block(fallback().join("\n")));
+    case "custom/message":
+      if (e.display) renderCustomMessage(ctx, e);
       break;
-    }
     case "task/report":
       ctx.transcript = ctx.root;
       ctx.note(said(`Background result · ${plainDisplayText(e.id)} · ${e.status}`));
@@ -1359,34 +1452,7 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
       ctx.tui.requestRender();
       break;
     case "decision":
-      if (e.slot === "termination")
-        // 步数上限停下后再发一条就继续;花费上限(cli/parts.ts 的理由以 cost limit 开头)要先调高才发得出去,
-        // 查不了用量的那种停止调高也没用,不给下一步。
-        ctx.note(
-          said(
-            `stopped · ${plainDisplayText(e.reason)}${!e.reason.startsWith("cost limit") ? " · send to continue" : e.reason.includes("reached") ? " · raise maxCost to continue" : ""}`,
-          ),
-        );
-      if (e.slot === "steering")
-        ctx.note(c.subtle(`· steering: injected ${e.injected} (${e.boundary} boundary)`));
-      if (e.slot === "execution")
-        ctx.note(
-          c.subtle(
-            `· parallel: ${e.parallel} calls at once: ${plainDisplayText(e.tools.join(", "))}`,
-          ),
-        );
-      if (e.slot === "plan")
-        ctx.note(
-          c.subtle(
-            `· plan restated ${e.reason === "compacted" ? "after compaction" : `after ${e.steps} steps without an update`}`,
-          ),
-        );
-      if (e.slot === "facts") ctx.note(c.subtle(`· ${e.note} changed; told the model`));
-      if (e.slot === "compaction") {
-        // 超过阈值而压不动时每一步都会再试一次:同一轮里同样的结果只写一行,每次都在 /inspect events 里。
-        if (!e.manual && repeatedDecision(ctx.log.events, index)) break;
-        ctx.note(c.notice(`· ${plainDisplayText(compactionDecisionText(e))}`));
-      }
+      renderDecision(ctx, e, index);
       break;
     case "request/error":
       if (isSideRequest(ctx.log.at(e.request))) break;
@@ -1436,71 +1502,9 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
         ),
       );
       break;
-    case "ext/event": {
-      const renderer = ctx.deps.entryRenderers?.[e.kind];
-      if (renderer) {
-        renderExtensionBody(
-          ctx,
-          (view) => renderer(e, view),
-          () => [
-            plainDisplayText(`${e.source}: ${e.kind}`),
-            plainDisplayText(JSON.stringify(e.payload)),
-          ],
-        );
-        break;
-      }
-      if (e.source === "shell" && e.kind === "start") {
-        renderUser(
-          ctx,
-          `User shell · ${shellScope(e.payload.excludeFromContext === true)}\n${e.payload.excludeFromContext ? "!!" : "!"}${String(e.payload.command)}\nCwd: ${String(e.payload.cwd)}`,
-        );
-        ctx.view.afterUser = false;
-        break;
-      }
-      // 审查结论是一张卡片:标题一行,清单逐项在下面,与工具结果一样按设置折起。
-      const card = e.kind === "verdict" || e.kind === "code-findings" ? reviewCard(e) : undefined;
-      // 结论记着审查者是哪个子会话:末行写它这次运行的请求读数,与 /tasks、子卡片同一份。
-      const reviewer =
-        card && typeof e.payload.child === "string"
-          ? ctx.deps.tasks
-              ?.runs()
-              .filter((run) => run.id === e.payload.child)
-              .at(-1)
-          : undefined;
-      const spent = reviewer ? runUsage(ctx, reviewer) : "";
-      // 标记跟着结论走:通过 ✓,有异议 ✗;不算工具错误,不带 error 字样。
-      if (card?.rows.length) {
-        const rec = {
-          name: card.title,
-          content: [
-            {
-              type: "text" as const,
-              text: [...card.rows, ...(spent ? [`Reviewer: ${spent}`] : [])].join("\n"),
-            },
-          ],
-          isError: false,
-        };
-        const fold = new Fold(ctx);
-        const node = resultBlock(fold, () =>
-          resultLines(rec, resultOptions(ctx, fold, rec))
-            .join("\n")
-            .replace(c.muted(G.ok), card.ok ? c.muted(G.ok) : c.danger(G.err)),
-        );
-        fold.add(node, 1);
-        // 结论挂在根上,不属于哪一步:那一步折起之后,审查的结果仍然看得见。
-        ctx.root.addChild(node);
-        if (e.kind === "verdict" && e.payload.status === "objected" && !e.payload.held)
-          ctx.view.reviewFeedback = reviewFeedback(String(e.payload.feedback));
-        break;
-      }
-      const r = renderExtEvent(e);
-      // 审查的开始行属于这一步,随它折起;其余说明照旧挂在根上。没审完的结论也写审查者花了多少。
-      if (r && e.source === REVIEW_SOURCE && e.kind === "start")
-        ctx.transcript.addChild(new Block(c[r.tone](plainDisplayText(r.text))));
-      else if (r)
-        ctx.note(c[r.tone](plainDisplayText(`${r.text}${spent ? ` · reviewer ${spent}` : ""}`)));
+    case "ext/event":
+      renderExtension(ctx, e);
       break;
-    }
     case "session/interrupt":
       clearToolStreams(ctx);
       break;

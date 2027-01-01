@@ -1,15 +1,14 @@
 // 旁问 /btw:用下一次正常请求的同一前缀加一条问题发一次请求,答案只在浮层里看,不进对话。
 // 问与答记成一条 ext/event(source btw),恢复会话后 /btw 仍能重开;请求本身记为 side,照常计费。
-import { costOf, fmtCostApprox } from "../src/cost.js";
-import { type AgentEvent, now, sideRequestAsking } from "../src/events.js";
+import { now, sideRequestAsking } from "../src/events.js";
 import type { EventLog } from "../src/log.js";
 import { errorMessage } from "../src/providers/errors.js";
 import { selection } from "../src/tool-discovery.js";
-import { fmtTok, pctOf } from "./inspector-format.js";
 import { textReview } from "./session-view.js";
 import { c, markdownTheme } from "./theme.js";
 import type { TuiContext } from "./tui-context.js";
 import { plainDisplayText, said } from "./tui-format.js";
+import { spendParts } from "./tui-spend.js";
 import { Markdown } from "./ui/index.js";
 
 /** 模型看到的固定前缀;问题接在后面。 */
@@ -54,24 +53,9 @@ function recorded(log: EventLog): Exchange | undefined {
 }
 
 /** 页脚:用量与估价都从日志里这次请求的事实取,恢复后也一样。 */
-function footer(ctx: TuiContext, log: EventLog, ex: Exchange): string {
-  const parts = ["Not added to the conversation"];
-  const request = ex.request === undefined ? undefined : log.events[ex.request];
-  const receipt = log.events.find(
-    (e): e is Extract<AgentEvent, { type: "request/usage" }> =>
-      e.type === "request/usage" && e.request === ex.request,
-  );
-  const usage = receipt?.usage;
-  if (usage && request?.type === "request") {
-    parts.push(`${fmtTok(usage.inputTokens)} tokens in`, `${fmtTok(usage.outputTokens)} out`);
-    if (usage.cacheReadTokens !== undefined && usage.inputTokens > 0)
-      parts.push(`cache ${pctOf(usage.cacheReadTokens, usage.inputTokens)}`);
-    const price = ctx.priceFor(
-      request.provider ? `${request.provider}/${request.model}` : request.model,
-    );
-    if (price) parts.push(fmtCostApprox(costOf(usage, price)));
-  }
-  return c.subtle(parts.join(" · "));
+function footer(ctx: TuiContext, log: EventLog, request: number): string {
+  const { tokens, cache, cost } = spendParts(ctx, log.events, new Set([request]));
+  return c.subtle(["Not added to the conversation", ...tokens, ...cache, ...cost].join(" · "));
 }
 
 function open(ctx: TuiContext, log: EventLog, ex: Exchange): void {
@@ -85,12 +69,12 @@ function open(ctx: TuiContext, log: EventLog, ex: Exchange): void {
               .render(width)
               .join("\n");
     // 没发出去的拒绝没有用量可报,不加页脚。
-    const done = ex.request !== undefined && (ex.answer !== undefined || ex.error !== undefined);
+    const done = ex.answer !== undefined || ex.error !== undefined;
     return [
       c.muted(plainDisplayText(ex.question)),
       "",
       answer,
-      ...(done ? ["", footer(ctx, log, ex)] : []),
+      ...(done && ex.request !== undefined ? ["", footer(ctx, log, ex.request)] : []),
     ].join("\n");
   };
   ctx.dialog.open(textReview(ctx, "Side question", body));
