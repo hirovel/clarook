@@ -52,7 +52,8 @@ const NOTE_TOKENS = 60;
 
 /**
  * 假如命令输出的上限是 kib,有用量的那些请求合计少带多少 token。步骤按原样算:
- * 模型为了看全文多走的步数不知道,所以这是上限。只算工具结果,用户自己的 `!` 命令不在内。
+ * 模型为了看全文多走的步数不算。只算工具结果,用户自己的 `!` 命令不在内;
+ * 中途被编辑或被扩展改短过的结果不算,按首次的大小乘会多报。
  */
 export function shellCapSaving(
   events: readonly AgentEvent[],
@@ -63,6 +64,7 @@ export function shellCapSaving(
   let saved = 0;
   for (const row of rows) {
     if (!row.reported || (row.name !== "bash" && row.name !== "powershell")) continue;
+    if (row.tokens !== row.size * row.requests) continue;
     const result = events[row.event];
     if (result?.type !== "tool/result") continue;
     const { text, truncated } = cut(contentText(result.content));

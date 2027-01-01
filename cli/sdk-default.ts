@@ -9,6 +9,7 @@ import { EventLog } from "../src/log.js";
 import type { CompactionConfig } from "../src/loop.js";
 import type { EffortLevel, Provider } from "../src/provider.js";
 import { setSessionSync } from "../src/recording.js";
+import { parseSetting, type SettingDef, settingDef } from "../src/settings.js";
 import type { Tool } from "../src/tools.js";
 import {
   applyPreset,
@@ -44,6 +45,9 @@ export type BuiltinToolOptions = {
 /** 内置工具表:read、write、edit、bash、fetch,外加选项打开的几个。读、写、改共用一份文件视图。 */
 export function createBuiltinTools(cwd: string, options: BuiltinToolOptions = {}): Tool[] {
   const { fetch, ...rest } = options;
+  // 上限也是内存里的窗口,宿主给的值与配置走同一个范围检查。
+  if (rest.shellOutput !== undefined)
+    parseSetting(settingDef("shellOutput") as SettingDef, String(rest.shellOutput));
   return buildTools({ cwd: resolve(cwd), ...rest, ...(fetch && { fetchConfig: fetch }) });
 }
 

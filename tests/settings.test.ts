@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { applyPreset, parseCommonArgs, settingsFromArgs, USAGE } from "../cli/args.js";
+import { createBuiltinTools } from "../cli/sdk-default.js";
 import { restoreSessionSetup } from "../cli/session-setup.js";
 import {
   CONFIG_TEMPLATE,
@@ -87,6 +88,9 @@ describe("开关登记表", () => {
     for (const value of [0, 257, 1.5, "8"])
       expect(shape({ shellOutput: value })).toThrow(/shellOutput takes a (whole )?number/);
     expect(parseCommonArgs(["--shell-output", "256"]).shellOutput).toBe(256);
+    // SDK 宿主直接给的值走同一个范围检查。
+    for (const shellOutput of [0, 257, Number.NaN])
+      expect(() => createBuiltinTools(".", { shellOutput })).toThrow("from 1 to 256");
     expect(shape({ compaction: "zip" })).toThrow(
       /^Invalid compaction "zip" in defaults of .+: unknown compaction strategy "zip"; choices: summary llm clear pipeline native, or a module path$/,
     );

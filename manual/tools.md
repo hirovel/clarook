@@ -100,7 +100,7 @@ When a `bash`, `powershell` or `!` command prints a lot, the model gets the end 
 { "defaults": { "shellOutput": 16 } }
 ```
 
-or start with `--shell-output 16`. The tool description the model reads states the limit you chose. A new value takes effect at the next start.
+or start with `--shell-output 16`. The tool description the model reads states the limit you chose. A new value applies to sessions you start afterwards; a session you resume in the interface keeps the limit it was started with.
 
 Output stays in the conversation and is sent again with every request, so a lower limit reduces the input tokens of long sessions. The cost is that the model may need another step to look in the file. `/inspect usage` estimates how much less input the current session would have used at 16 and at 8 KiB. The limit does not apply to `read`, to the `afterEdit` check, or to what scripts in code mode receive.
 

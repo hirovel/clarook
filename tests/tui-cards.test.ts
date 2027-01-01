@@ -331,7 +331,9 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
     // 一条 40000 字的命令输出带了两次:两档上限各省多少;已经设到那一档的不再写。
     const long = carried(20000, "bash", 40000);
     const caps = (await costPage(long, {})).replace(/\s+/g, " ");
-    expect(caps).toContain("used less input: ≈29% at 16 KiB, ≈39% at 8 KiB. Setting: shellOutput.");
+    expect(caps).toContain(
+      "used less input: ≈29% at 16 KiB, ≈39% at 8 KiB. Setting for new sessions: shellOutput.",
+    );
     expect(await costPage(long, { shellOutput: 16 })).not.toContain("at 16 KiB");
     const narrow = await costPage(carried(1000), priced, 60);
     expect(narrow).toContain("≈4.0k tok estimated");

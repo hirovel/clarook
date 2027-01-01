@@ -1413,6 +1413,11 @@ describe("请求检视器", () => {
     const { rows } = report(capped.events);
     expect(shellCapSaving(capped.events, rows, 8)).toBe((5000 - 2048 - 60) * 2);
     expect(shellCapSaving(capped.events, rows, 20)).toBe(0);
+    // 中途改短过的不算:后来的请求带的不是原来的大小。
+    const target = rows.find((row) => row.size === 5000)?.event as number;
+    capped.push({ type: "context/edit", at, target, field: "content", value: "y".repeat(800) });
+    capped.request({ inputTokens: 3000 });
+    expect(shellCapSaving(capped.events, report(capped.events).rows, 8)).toBe(0);
 
     const compacted = start();
     const old = compacted.result("old", 3000);
