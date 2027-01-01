@@ -24,7 +24,7 @@ import { errorMessage } from "../src/providers/errors.js";
 import { SESSION_DIRECTORY_PREFIX } from "../src/session-directory.js";
 import { type SystemPrompt, systemParts, systemText } from "../src/system-prompt.js";
 import { contentText } from "../src/tool-result.js";
-import { compactionDecisionText } from "./cards.js";
+import { compactionDecisionText, imagesDecisionText } from "./cards.js";
 import { renderExtEvent } from "./ext-events.js";
 import { GOAL_SOURCE, isGoalCheck } from "./goal.js";
 import { prefixBreaks, unchangedTextPrefix } from "./input-comparison.js";
@@ -44,6 +44,7 @@ import {
   roleLabel,
   shareLines,
 } from "./inspector-format.js";
+import { formatBytes } from "./llama/client.js";
 import type { RequestRecording } from "./session-records.js";
 import { c, G, selectedText } from "./theme.js";
 import { plainDisplayText, visibleSourceText } from "./tui-format.js";
@@ -499,7 +500,7 @@ export function requestTable(
       case "model":
         return model(rec);
       case "msgs":
-        return String(rec.request.messages);
+        return plainDisplayText(String(rec.request.messages));
       case "in":
         return input(rec);
       case "out":
@@ -665,6 +666,13 @@ export function summaryLines(
       ),
     );
   }
+  if (r.images)
+    usage.push(
+      row(
+        "images",
+        `${r.images.sent} sent, ${formatBytes(r.images.bytes)}${r.images.omitted ? ` · ${r.images.omitted} oldest left out to keep the request small enough` : ""}`,
+      ),
+    );
   const total = messages.reduce((n, m) => n + messageTokens(m), 0);
   const byRole = new Map<string, number>();
   for (const m of messages) {
@@ -757,9 +765,11 @@ export function decisionLines(rec: RequestRecord): string[] {
                 ? `${c.muted("·")} plan restated at step ${e.steps} (${e.reason === "compacted" ? "after compaction" : "not updated for a while"})`
                 : e.slot === "facts"
                   ? `${c.muted("·")} fact injected: ${e.note}`
-                  : e.slot === "compaction"
-                    ? `${c.muted("·")} ${compactionDecisionText(e)}`
-                    : `${c.muted("·")} termination stopped the loop at step ${e.steps}: ${e.reason}`,
+                  : e.slot === "images"
+                    ? `${c.muted("·")} ${imagesDecisionText(e)}`
+                    : e.slot === "compaction"
+                      ? `${c.muted("·")} ${compactionDecisionText(e)}`
+                      : `${c.muted("·")} termination stopped the loop at step ${e.steps}: ${e.reason}`,
         );
         break;
       case "session/interrupt":

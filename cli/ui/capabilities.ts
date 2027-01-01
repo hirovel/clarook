@@ -80,17 +80,30 @@ export function setCapabilityOverrides(next: Partial<TerminalCapabilities>): voi
   cached = undefined;
 }
 
-/** OSC 8 超链接。 */
-export const hyperlink = (text: string, url: string): string =>
-  `\x1b]8;;${url}\x1b\\${text}\x1b]8;;\x1b\\`;
+/** 本进程自己做成超链接的地址。 */
+const ownLinks = new Set<string>();
+/** 渲染器只放行自己做的链接:会话文件等外来文字里自带的 OSC 8 画成普通文字,点不开。 */
+export const isOwnLink = (url: string): boolean => ownLinks.has(url);
 
-const KITTY_IMAGE = "\x1b_G";
-const ITERM_IMAGE = "\x1b]1337;File=";
+/** OSC 8 超链接。界面里的链接都从这里做。 */
+export function hyperlink(text: string, url: string, end = "\x1b\\"): string {
+  ownLinks.add(url);
+  return `\x1b]8;;${url}${end}${text}\x1b]8;;${end}`;
+}
+
+const ESC = "\x1b";
+/** iTerm2 图片行的完整写法,与 image.ts 写出的一致:只比开头的话,外来文字带上它就整行原样写进终端。 */
+const ITERM_IMAGE = new RegExp(
+  `^ *(?:${ESC}\\[\\d+A)?${ESC}\\]1337;File=inline=1;size=\\d+;width=\\d+;height=auto;preserveAspectRatio=1:\\P{Cc}*\\x07$`,
+  "u",
+);
 /** 图片组件在行里放的记号的开头;完整格式见 image.ts。 */
 export const IMAGE_MARK = "\x1b_clarook:image;";
+/** 整行就是一张 iTerm2 图片:渲染器原样写出。别的行都经过格子。 */
+export const isRawImageLine = (line: string): boolean => ITERM_IMAGE.test(line);
 /** 这一行带着图片(记号或协议数据):不能折行、截断或按字符处理。 */
 export const isImageLine = (line: string): boolean =>
-  line.includes(IMAGE_MARK) || line.includes(KITTY_IMAGE) || line.includes(ITERM_IMAGE);
+  line.includes(IMAGE_MARK) || isRawImageLine(line);
 
 /** 解析终端对"背景色是什么"(OSC 11)的应答。分量可以是 1 到 4 位十六进制,统一换算到 0–255。 */
 export function parseOsc11BackgroundColor(

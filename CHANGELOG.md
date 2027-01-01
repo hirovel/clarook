@@ -65,6 +65,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Fixed
 
+- **Many large images no longer block a session.** When the images of a conversation add up to more than 25 MiB, the oldest are replaced by a note in the request; the session keeps them. When a provider rejects a request as too large, it is sent again with fewer images. Before, every later message failed, also after `/compact` or a restart.
 - A session that began with a `!` command was titled `(image)` in the session lists, and had no title in `clarook sessions --open`. The title is now the command, such as `!git status`.
 - When a provider answered with an error status and then stopped sending the text of that error, a request with an API key waited up to five minutes before it was retried. It now counts as stalled after the same time as any other reply.
 - In the inspector, an error while recording a request was listed twice and the cursor stuck on the first entry. Events replaced by a provider's own compaction are shown as covered, not as sent. An edited command, sub-agent report or extension message shows the size of the original, not `0 tok`.
@@ -141,6 +142,17 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 - Ctrl+C while `--worktree` creates a worktree no longer leaves a half-made folder and a registration that git refuses to remove.
 - When a check after an edit fails with long output, the model is told again where the full output is saved.
 - `/diff` says so when the bytes that changed are not UTF-8 text, instead of naming the line ending.
+- A sub-agent that ends without writing anything reports `No final reply was produced.` Before, with `scope: fork` or when resumed, it could hand an older answer to the main conversation as its result.
+- A restore that deleted a file keeps its permissions when you undo it, such as the execute bit of a script.
+- Text typed while Clarook starts is kept. Before, the first half second was lost.
+- `Continue it with` on exit names the session file when `clarook -c` would open another session.
+- With Claude models, thinking blocks without a signature are not sent back, and tool call IDs that repeat within a conversation are renamed in the request. Both made the server reject every later request.
+
+### Security
+
+- `/files` restores only files recorded with a fixed full path. Before, a prepared session file could make a confirmed restore write outside the project. Files outside the session directory are listed first, and the cursor then starts on Cancel.
+- A session file with a damaged event is refused with the line that is wrong. Before, it could close the interface or end the start without a message.
+- Names, paths and links that come from session files, packages and servers can no longer send control sequences to the terminal, in the window title, in command-line output or as hidden links. Links and images that an extension writes as raw control sequences are shown as text.
 
 ## [0.2.0] - 2026-12-26
 

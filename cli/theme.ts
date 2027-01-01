@@ -537,6 +537,7 @@ export function terminalLook(
 }
 
 type QueryInput = Pick<NodeJS.ReadStream, "on" | "off"> & {
+  unshift?(chunk: Buffer): unknown;
   isTTY?: boolean;
   isRaw?: boolean;
   setRawMode?(mode: boolean): unknown;
@@ -545,9 +546,13 @@ type QueryInput = Pick<NodeJS.ReadStream, "on" | "off"> & {
 };
 type QueryOutput = { isTTY?: boolean; write(text: string): unknown };
 
+/** OSC 11 的应答,前后可能夹着用户已经在打的字。 */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: 终端应答本来就以控制字符起止。
+const BACKGROUND_REPLY = /\x1b\]11;[^\x07\x1b]*(?:\x07|\x1b\\)/;
+
 /**
  * 向终端问一次底色(OSC 11)。在界面接管终端之前调用;
- * 终端不答、不是终端或超时都返回 undefined,由调用者走退路。
+ * 终端不答、不是终端或超时都返回 undefined,由调用者走退路。等待期间用户打的字放回输入流,由界面接着读。
  */
 export function queryTerminalBackground(
   input: QueryInput = process.stdin,
@@ -557,17 +562,20 @@ export function queryTerminalBackground(
   if (!input.isTTY || !output.isTTY || !input.setRawMode) return Promise.resolve(undefined);
   return new Promise((resolve) => {
     const wasRaw = input.isRaw === true;
+    // 按字节存:一个字可能分在两次读取里。
     let buffer = "";
     const finish = (value: Rgb | undefined) => {
       clearTimeout(timer);
       input.off("data", onData);
       if (!wasRaw) input.setRawMode?.(false);
       input.pause?.();
+      const typed = buffer.replace(BACKGROUND_REPLY, "");
+      if (typed) input.unshift?.(Buffer.from(typed, "latin1"));
       resolve(value);
     };
     const onData = (chunk: Buffer | string) => {
-      buffer += chunk.toString();
-      const color = parseOsc11BackgroundColor(buffer);
+      buffer += (typeof chunk === "string" ? Buffer.from(chunk) : chunk).toString("latin1");
+      const color = parseOsc11BackgroundColor(BACKGROUND_REPLY.exec(buffer)?.[0] ?? "");
       if (color) finish([color.r, color.g, color.b]);
     };
     const timer = setTimeout(() => finish(undefined), timeoutMs);

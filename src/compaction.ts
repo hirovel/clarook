@@ -210,6 +210,9 @@ export function nativeCompact(): CompactionStrategy {
     if (instructions?.trim())
       throw new Error("Native compaction does not accept text-summary instructions.");
     const current = composeContext(events);
+    // 没有历史就没有可压缩的,不发空请求;文字策略也是如此。
+    if (!current.native && current.messages.every((message) => message.role === "system"))
+      return null;
     const startedAt = Date.now();
     signal?.throwIfAborted();
     const result = await provider.compact(

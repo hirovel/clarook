@@ -537,6 +537,32 @@ describe("TaskSessions.tool", () => {
     ac.abort();
     await expect(p).rejects.toThrow("做了一半");
 
+    // 这次运行没写出文字:不拿继承来的父回答或上一次运行的回答充数。
+    const answered = parentLog();
+    const silence: AssistantTurn = { text: "", toolCalls: [], stopReason: "end" };
+    answered.append({ ...silence, type: "assistant/message", at: "t", text: "PARENT ANSWER" });
+    for (const event of PARENT.slice(4)) answered.append(event);
+    let silentId: string | undefined;
+    const quiet = new TaskSessions(answered).tool({
+      onContinuationError: (error) => {
+        throw error;
+      },
+      model: testModel(scripted([silence, { ...silence, text: "CHILD ANSWER" }, silence])),
+      tools: [],
+      onChild: (child) => {
+        silentId = child.id;
+      },
+    });
+    const reply = async (args: { task: string; scope?: string; resume?: string | undefined }) =>
+      contentText(
+        (await quiet.execute(args, { signal: new AbortController().signal })).content,
+      ).split("\n")[0];
+    expect(await reply({ task: "look", scope: "fork" })).toBe("No final reply was produced.");
+    expect(await reply({ task: "again", resume: silentId })).toBe("CHILD ANSWER");
+    expect(await reply({ task: "once more", resume: silentId })).toBe(
+      "No final reply was produced.",
+    );
+
     // 自定义 runner 可拒绝任意值;失败原文与资源清理不能被二次异常覆盖。
     for (const failure of ["runner rejected", null]) {
       let child: ChildInfo | undefined;

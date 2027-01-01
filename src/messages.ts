@@ -1,6 +1,7 @@
 import { eventIndex } from "./event-index.js";
 import { type AgentEvent, isConversationRequest, type ToolCall } from "./events.js";
 import { history, isDialogue, nestedCall } from "./history.js";
+import { omitOldestImages } from "./image-limit.js";
 import type { ImageInput } from "./images.js";
 import { freezeJson } from "./json-snapshot.js";
 import type { NativeWindow, PreparedInput } from "./provider.js";
@@ -288,7 +289,9 @@ export function requestInput(events: readonly AgentEvent[], requestIndex: number
       ]
     : current.messages;
   return {
-    messages,
+    messages: request.images?.omitted
+      ? omitOldestImages(messages, request.images.omitted)
+      : messages,
     ...(current.native && (isConversationRequest(request) || request.operation === "compact")
       ? { native: current.native }
       : {}),

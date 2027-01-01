@@ -45,6 +45,14 @@ export function compactionDecisionText(
   return `compact unchanged: ${reason} · ${e.images ? `images kept, visual tokens unknown · ${keyLabel("app.context")} edit` : "context kept"}`;
 }
 
+/** 旧图不再发送的说明:为什么、几张、原图在哪。 */
+export function imagesDecisionText(
+  e: Extract<AgentEvent, { type: "decision"; slot: "images" }>,
+): string {
+  const count = e.omitted === 1 ? "the oldest image is" : `the ${e.omitted} oldest images are`;
+  return `${e.rejected ? "the provider rejected the request as too large" : "images take too much of the request"}: ${count} no longer sent · the session keeps the original${e.omitted === 1 ? "" : "s"}`;
+}
+
 /** 运行中输出的实时尾窗:只留最后几行,淡色缩进。用户命令与执行中的工具共用,结束后由正式结果替换。 */
 export function liveTail(text: string): string {
   return c.muted(

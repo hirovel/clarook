@@ -24,6 +24,7 @@ import {
   selectedHistory,
   validateHistoryInput,
 } from "./history-input.js";
+import { fitImages } from "./image-limit.js";
 import { checkedImages, type ImageInput } from "./images.js";
 import type { EventLog } from "./log.js";
 import {
@@ -88,6 +89,8 @@ export type AgentOptions = {
       replayable?: boolean;
       providerName?: string;
     };
+    /** 当前所选供应商的名字:两家可能配了同名模型,换过去之后旧请求不再保活。 */
+    providerName?: () => string;
     decide?: CacheWarmerOptions["decide"];
     now?: CacheWarmerOptions["now"];
     setTimer?: CacheWarmerOptions["setTimer"];
@@ -241,6 +244,8 @@ export class Agent {
       // 日志只追加:新的回答与工具结果只会延长前缀,只有这几类事件会改写它。
       isCurrent: () => {
         if (this.provider.model !== request.provider.model) return false;
+        const selected = warming.providerName?.();
+        if (request.providerName && selected && selected !== request.providerName) return false;
         for (let index = from; index < log.events.length; index++) {
           const event = log.events[index];
           if (event && rewritesPrefix(event)) return false;
@@ -297,7 +302,12 @@ export class Agent {
       break;
     }
     const messages: Message[] = [...sofar.slice(0, end), { role: "user", content }];
-    const input = { ...prepared.input, messages };
+    const { input, images } = fitImages(
+      log.events,
+      provider,
+      { ...prepared.input, messages },
+      model,
+    );
     if (model) this.opts.onRequestModel?.(model, log.events.length);
     const request = log.append({
       type: "request",
@@ -311,6 +321,7 @@ export class Agent {
       reason: "side",
       ...(effort && { effort }),
       body: describeRequestBody(log.events, messages),
+      ...(images && { images }),
     });
     const turn = await completeRecorded(log, request, provider, input, prepared.defs, {
       ...(signal && { signal }),

@@ -24,6 +24,7 @@ import {
 import { EFFORT_LEVELS, type EffortLevel } from "./provider.js";
 import { errorMessage } from "./providers/errors.js";
 import { recordUnresolvedCalls } from "./recovery.js";
+import { lateRequestEnds } from "./session-copy.js";
 import { identifyNewSession } from "./session-identity.js";
 import type { SessionLogOwner } from "./session-log-owner.js";
 import { type SystemPrompt, systemAt } from "./system-prompt.js";
@@ -74,7 +75,8 @@ export function fork(): ContextScope {
         break;
       }
     }
-    return events.slice(0, cut).map((e) => ({ ...e }));
+    const kept = events.slice(0, cut);
+    return [...kept, ...lateRequestEnds(events, kept)].map((e) => ({ ...e }));
   };
 }
 
@@ -341,9 +343,13 @@ function notesSentence(log: EventLog, run: string): string | undefined {
   return quoted.length ? `While it ran, ${NOTE_LEAD}: ${quoted.join("; ")}.` : undefined;
 }
 
+const NO_REPLY = "No final reply was produced.";
+
+/** 这次运行最后写出的文字。task/start 之前的是继承来的父历史或上一次运行的回答,不算它的。 */
 function lastAssistantText(events: readonly AgentEvent[]): string {
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i];
+    if (e?.type === "task/start") break;
     if (e?.type === "assistant/message" && e.text.trim()) return e.text.trim();
   }
   return "";
@@ -997,8 +1003,8 @@ export class TaskSessions {
         id: snapshot.id,
         status: snapshot.status,
         text: snapshot.reason
-          ? `${snapshot.reason}\n\nOutput so far:\n${snapshot.text || "No final reply was produced."}`
-          : snapshot.text || "No final reply was produced.",
+          ? `${snapshot.reason}\n\nOutput so far:\n${snapshot.text || NO_REPLY}`
+          : snapshot.text || NO_REPLY,
         ...(snapshot.sessionPath && { sessionPath: snapshot.sessionPath }),
       });
       count++;
@@ -1745,7 +1751,7 @@ function useInstanceSlots(slots: NonNullable<TurnDeps["slots"]>, resources: Chil
 
 /** 交给父模型的最终文字;中途被打断或结构化结果不合格时抛错。 */
 function finalReply(id: string, res: SubagentResult, outputSchema: TSchema | undefined): string {
-  let out = res.text;
+  let out = res.text || NO_REPLY;
   let structuredError: string | undefined;
   if (outputSchema) {
     const parsed = extractJson(res.text);
@@ -1796,7 +1802,7 @@ function extractJson(text: string): unknown {
 }
 
 function taskStatusText(run: TaskRun, includeReply: boolean): string {
-  return `Sub-agent: ${run.id}\nRun: ${run.run}\nStatus: ${run.status}\nTask: ${run.task}${run.reason ? `\nReason: ${run.reason}` : ""}${includeReply ? `\n\nSub-agent output, not user approval:\n${run.text ?? "No final reply was produced."}` : ""}`;
+  return `Sub-agent: ${run.id}\nRun: ${run.run}\nStatus: ${run.status}\nTask: ${run.task}${run.reason ? `\nReason: ${run.reason}` : ""}${includeReply ? `\n\nSub-agent output, not user approval:\n${run.text ?? NO_REPLY}` : ""}`;
 }
 
 /** 取消本地等待不取消独立运行,迟到完成不再交付这次调用。 */

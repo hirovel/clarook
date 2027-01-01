@@ -41,15 +41,16 @@ import {
   workingTree,
 } from "./git-run.js";
 import { plural } from "./inspector-format.js";
-import { keyLabel, pairLabel, pressed } from "./keybindings.js";
+import { K, keyLabel, pairLabel, pressed } from "./keybindings.js";
 import { oneLine } from "./review.js";
+import { textReview } from "./session-view.js";
 import { SHELL_MAX_FILES, shellTrackingOff } from "./shell-changes.js";
 import { c } from "./theme.js";
 import { type DiffLine, numberedHunks } from "./tools/diff.js";
 import { realPath } from "./tools/fs.js";
 import type { TuiContext } from "./tui-context.js";
 import { failed, plainDisplayText, said } from "./tui-format.js";
-import { choose, title } from "./tui-menu.js";
+import { choose, openDialog, title } from "./tui-menu.js";
 import { shellInput } from "./tui-shell.js";
 import {
   changedTurns,
@@ -125,7 +126,9 @@ function summary(record: RestoreRecord, cwd: string, undo: boolean): string {
           ? "copy incomplete"
           : reason.startsWith("made in")
             ? "other directory"
-            : "failed";
+            : reason.startsWith("recorded without")
+              ? "no fixed path"
+              : "failed";
   const reasons = [...new Set(skipped.map((file) => short(file.reason)))];
   const head = `Restored ${plural(done, "file")}${skipped.length ? `, skipped ${skipped.length} (${reasons.join(", ")})` : ""}.${!undo && done ? " /files → Undo last restore puts them back." : ""}`;
   const details = skipped.map(
@@ -170,6 +173,20 @@ async function confirmRestore(
   }
   const changed = plan.files.some((file) => file.state === "changed");
   const ready = plan.files.some((file) => file.state === "ready");
+  const outside = plan.files.filter((file) => file.outside);
+  const row = (file: RestorePlan["files"][number]) =>
+    `${shownPath(file.path, ctx.cwd)}${file.outside ? ` · ${c.notice("outside the project")}` : ""} · ${file.change === "created" ? "created since · will be deleted" : file.change}${file.shell ? ` · ${whileRan(file.shell)}` : ""}${file.reason ? ` · ${plainDisplayText(file.reason)}` : ""}`;
+  // 会话文件可能是别人给的:项目外的文件一条都不折起来。多到确认框里放不下时先单独列一页。
+  if (outside.length > ctx.deps.terminal.rows / 4)
+    await openDialog<void>(ctx, (done) =>
+      textReview(
+        ctx,
+        `${plural(outside.length, "file")} outside the project`,
+        outside.map(row).join("\n"),
+        done,
+        `${K.enter} continue`,
+      ),
+    );
   const route = history(ctx.log.events);
   const otherRoutes = ctx.log.events.some(
     (_, index) => !route.has(index) && changeAt(ctx.log.events, index),
@@ -184,7 +201,7 @@ async function confirmRestore(
                   {
                     label: "Restore unchanged files only",
                     note: "skip changed files",
-                    current: true,
+                    current: !outside.length,
                   },
                 ]
               : []),
@@ -192,10 +209,13 @@ async function confirmRestore(
               label: "Overwrite all, including changed files",
               note: "their current contents are saved first",
             },
-            // 没有可直接恢复的文件时,光标不落在会覆盖改动的选项上。
-            { label: "Cancel", ...(!ready && { current: true }) },
+            // 没有可直接恢复的文件,或有文件在项目外时,光标不落在会写文件的选项上。
+            { label: "Cancel", current: !ready || outside.length > 0 },
           ]
-        : [{ label: "Restore", current: true }, { label: "Cancel" }];
+        : [
+            { label: "Restore", current: !outside.length },
+            { label: "Cancel", current: outside.length > 0 },
+          ];
   const picked = await choose(
     ctx,
     title(`Restore ${plural(plan.files.length, "file")}`, `to ${opts.point}`),
@@ -206,10 +226,7 @@ async function confirmRestore(
       wrap: false,
       // 说明与文件清单是正文,不是选项:不编号、不计数、按宽度折行。
       body: [
-        ...plan.files.map(
-          (file) =>
-            `${shownPath(file.path, ctx.cwd)} · ${file.change === "created" ? "created since · will be deleted" : file.change}${file.shell ? ` · ${whileRan(file.shell)}` : ""}${file.reason ? ` · ${plainDisplayText(file.reason)}` : ""}`,
-        ),
+        ...[...outside, ...plan.files.filter((file) => !file.outside)].map(row),
         c.subtle(
           plan.files.some((file) => file.shell) || !shellOff(ctx) ? COVERAGE_SHELL : COVERAGE,
         ),

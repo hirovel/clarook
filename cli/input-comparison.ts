@@ -268,6 +268,8 @@ export function prefixBreak(e: AgentEvent): string | undefined {
       return "branch summary";
     case "compaction":
       return "compaction";
+    case "decision":
+      return e.slot === "images" ? "images left out" : undefined;
     case "session/model":
       return "model changed";
     case "tools/snapshot":

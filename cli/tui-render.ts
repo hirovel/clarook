@@ -34,6 +34,7 @@ import {
   changeNote,
   compactionDecisionText,
   errorCardLines,
+  imagesDecisionText,
   liveTail,
   predictedCache,
   resultLines,
@@ -1316,6 +1317,7 @@ function renderDecision(
       ),
     );
   if (e.slot === "facts") ctx.note(c.subtle(`· ${e.note} changed; told the model`));
+  if (e.slot === "images") ctx.note(c.notice(`· ${imagesDecisionText(e)}`));
   if (e.slot === "compaction") {
     // 超过阈值而压不动时每一步都会再试一次:同一轮里同样的结果只写一行,每次都在 /inspect events 里。
     if (!e.manual && repeatedDecision(ctx.log.events, index)) return;

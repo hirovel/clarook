@@ -609,6 +609,7 @@ export function openaiCompat(opts: OpenAICompatOptions): Provider {
   return {
     model: opts.model,
     fields: OPENAI_COMPAT_FIELDS,
+    ...(opts.imageInput === false && { imageInput: false }),
     wire,
     wireMap: (input) => {
       if (input.native)

@@ -8,7 +8,8 @@ vi.hoisted(() => {
 
 import { sealTone, workLabel } from "../cli/motion.js";
 import { applyTheme, builtinTheme, c, G } from "../cli/theme.js";
-import { type Cell, diffScreens, lineToCells, rowRewriteSize } from "../cli/ui/cells.js";
+import { hyperlink } from "../cli/ui/capabilities.js";
+import { type Cell, cellLink, diffScreens, lineToCells, rowRewriteSize } from "../cli/ui/cells.js";
 import { graphemes, graphemeWidth, StyleState, sequenceLength } from "../cli/ui/text.js";
 
 /** 最小终端:认光标定位、样式与超链接序列,按格写字。只为验证输出,不模拟滚动。 */
@@ -69,7 +70,7 @@ it("按格差量:重放后等于目标屏幕;宽字符、样式、超链接、�
       "x",
       `${ESC}[38;2;162;115;243m紫${ESC}[39m色 a 😀 b`,
       "短",
-      `${ESC}]8;;https://example.test${ESC}\\link${ESC}]8;;${ESC}\\ after`,
+      `${hyperlink("link", "https://example.test")} after`,
     ],
     ["", `${ESC}[4;48;5;236munder${ESC}[0m`, `tab\there`, `a${"宽".repeat(30)}`],
     ["plain first line", "second line here", "", "status: ready"],
@@ -95,6 +96,12 @@ it("按格差量:重放后等于目标屏幕;宽字符、样式、超链接、�
       .join("")
       .trimEnd(),
   ).toBe("acb[?1049lc]52;c;eA==");
+  // 外来文字自带的超链接只剩文字;程序自己做的照旧能点。
+  const links = `${ESC}]8;;https://planted.test\x07a${ESC}]8;;\x07${hyperlink("b", "https://own.test")}`;
+  expect(lineToCells(links, 2).map((cell) => [cell.text, cellLink(cell)])).toEqual([
+    ["a", undefined],
+    ["b", "https://own.test"],
+  ]);
 
   // 真实的一帧动效:头部印章换色、状态行光带移动。按格输出应明显少于整行重写。
   applyTheme(builtinTheme("raven", "dark"));

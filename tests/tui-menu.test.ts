@@ -3,7 +3,7 @@ import { textResult } from "../src/tool-result.js";
 // 打字形态仍然认;帮助只列十四个命令;未知命令给去处。/tools 的开关真的改随请求发出的工具集。
 
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { Type } from "@sinclair/typebox";
@@ -883,6 +883,41 @@ describe("命令选单", () => {
       app.dialogInput("\x1b");
       app.stop();
       log.recording?.dispose();
+
+      // 项目外的文件:放不下时先单独列全;确认时排在最前、写明在外面,直接回车不恢复,多按一下照样恢复。
+      const away = join(dir, "away");
+      const inner = join(dir, "inner");
+      mkdirSync(away);
+      mkdirSync(inner);
+      const outLog = new EventLog(join(dir, "outside.jsonl"));
+      const write = createWriteTool(inner, { beforeWrite: fileHistoryHook(outLog) });
+      const outside = ["1", "2", "3", "4", "5", "6"].map((n) => join(away, `${n}.txt`));
+      for (const path of [join(inner, "in.txt"), ...outside])
+        await write.execute({ path, content: "new" }, { signal });
+      const out = boot({ log: outLog, cwd: inner });
+      const answer = async (key: string) => {
+        out.app.dialogInput(key);
+        await tick();
+      };
+      out.term.resize(110, 20);
+      await out.app.command("/files");
+      await answer("\r");
+      expect(out.menu()).toContain("6 files outside the project");
+      expect(out.menu()).toContain("6.txt");
+      await answer("\r");
+      await answer("\r");
+      expect(outside.every((path) => existsSync(path))).toBe(true);
+      out.term.resize(110, 40);
+      await out.app.command("/files");
+      await answer("\r");
+      const listed = out.menu();
+      expect(listed.replace(/\s+/g, " ")).toContain("1.txt · outside the project · created");
+      expect(listed.indexOf("6.txt")).toBeLessThan(listed.indexOf("in.txt"));
+      await answer("1");
+      await answer("\r");
+      expect(outside.some((path) => existsSync(path))).toBe(false);
+      out.app.stop();
+      outLog.recording?.dispose();
 
       // 原本就有的空文件:写进两行就是两行新增,没有删除。
       const emptyLog = new EventLog(join(dir, "empty.jsonl"));

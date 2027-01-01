@@ -293,13 +293,14 @@ export function openSessions(
         file,
         ...(title && { name: text(title) }),
         ...activity,
+        ...("tool" in activity && activity.tool && { tool: text(activity.tool) }),
         ...("detail" in activity && activity.detail && { detail: text(activity.detail) }),
         ...(Number.isFinite(time) && {
           since: at,
           seconds: Math.max(0, Math.round((now - time) / 1000)),
         }),
         ...(cost !== undefined && { cost }),
-        ...(cwd && { directory: cwd }),
+        ...(cwd && { directory: text(cwd) }),
       });
     }
   }

@@ -562,6 +562,37 @@ export function loadForWriting(file: string): EventLog {
   }
 }
 
+const isText = (value: unknown) => typeof value === "string";
+/**
+ * 投影、状态行与各页都直接读的字段。缺了要到画的时候才出错,那时界面已经换过去了,所以打开时就核对。
+ * 只列这些:不认识的事件和其余字段照旧放过。
+ */
+const REQUIRED: Record<string, Record<string, (value: unknown) => boolean>> = {
+  "session/directory": { cwd: isText, environment: isText },
+  // 没有名字就是清掉名字。
+  "session/name": { name: (value) => (value ?? undefined) === undefined || isText(value) },
+  "user/message": { text: isText },
+  "user/shell": { content: isText },
+  "assistant/message": { text: isText, toolCalls: Array.isArray },
+  "tool/result": { content: (value) => isText(value) || Array.isArray(value) },
+  retry: { error: isText },
+  "request/error": { error: isText },
+  "files/change": { path: isText, cwd: isText },
+};
+
+/** 第一条缺了必需字段的事件;都读得了就是 undefined。 */
+function unreadableEvent(events: readonly AgentEvent[]): string | undefined {
+  for (const [index, event] of events.entries()) {
+    const files = event.type === "ext/event" && event.source === "files";
+    const type = files ? `files/${event.kind}` : event.type;
+    const fields = Object.hasOwn(REQUIRED, type) ? REQUIRED[type] : undefined;
+    const values = ((files ? event.payload : event) ?? {}) as Record<string, unknown>;
+    for (const [name, valid] of Object.entries(fields ?? {}))
+      if (!valid(values[name])) return `event ${index + 1} (${type}) has no valid ${name}`;
+  }
+  return undefined;
+}
+
 /**
  * 打开会话:新建,或恢复并沿用同一文件继续追加。
  * 恢复时不重算系统提示词,日志里那份是唯一真相。
@@ -585,6 +616,13 @@ export function openSession(
   if (target) {
     if (!existsSync(target)) throw new Error(`session file not found: ${target}`);
     const log = loadForWriting(target);
+    const unreadable = unreadableEvent(log.events);
+    if (unreadable) {
+      log.recording?.dispose();
+      throw new Error(
+        `Invalid event record ${target}: ${unreadable}. Open an intact copy of the file, or start a new session.`,
+      );
+    }
     recordUnresolvedCalls(log);
     return { log, sessionFile: target, resumed: true };
   }

@@ -8,7 +8,7 @@ Clarook runs every tool call with your account's permissions and does not ask fi
 
 - Run it in a [container](#run-in-a-container), a virtual machine or under a dedicated user that can see only the project. Point `CLAROOK_HOME` at a directory inside that environment so the agent's config and login stay there, away from your real home directory.
 - Give it credentials scoped to the task: a token that can push to one repository, a cloud role that can read but not delete.
-- Keep the project under version control. `/files` restores files that `write` and `edit` changed; it does not undo `bash`.
+- Keep the project under version control. `/files` restores files that `write` and `edit` changed, and in a trusted git repository most files that shell commands changed (see [Sessions](sessions.md)). It does not undo anything else a command did.
 
 ### Run in a container
 

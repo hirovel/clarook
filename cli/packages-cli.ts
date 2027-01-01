@@ -14,6 +14,7 @@ import {
   withPackage,
   writeProjectPackages,
 } from "./packages.js";
+import { plainDisplayText } from "./tui-format.js";
 import { wrongUsage } from "./usage-error.js";
 
 const USAGE = `Usage:
@@ -75,9 +76,11 @@ try {
     if (!declared.length && !project.length) console.log("No packages declared.");
     for (const { source, root, resources, scope } of packages)
       console.log(
-        `${source}${scope === "project" ? " (project)" : ""}\n  root: ${root}\n  extensions ${resources.extensions.length} · skills ${resources.skills.length} · prompts ${resources.prompts.length} · themes ${resources.themes.length}`,
+        plainDisplayText(
+          `${source}${scope === "project" ? " (project)" : ""}\n  root: ${root}\n  extensions ${resources.extensions.length} · skills ${resources.skills.length} · prompts ${resources.prompts.length} · themes ${resources.themes.length}`,
+        ),
       );
-    for (const { message } of diagnostics) console.log(message);
+    for (const { message } of diagnostics) console.log(plainDisplayText(message));
   } else if (command === "update" && rest.length <= 1) {
     if (!updateDeclaredPackages(cwd, rest[0])) process.exit(1);
   } else {

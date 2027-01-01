@@ -3,6 +3,7 @@ import { codemodeStore } from "./codemode-store.js";
 import { EventIndex, publishIndex } from "./event-index.js";
 import type { AgentEvent } from "./events.js";
 import { history, isNavigation, nestedCall } from "./history.js";
+import { omitOldestImages } from "./image-limit.js";
 import { jsonSnapshot } from "./json-snapshot.js";
 import {
   composeContext,
@@ -30,6 +31,34 @@ const attemptOf = (
   return { request, key: `${request}:${event.payload.attempt}` };
 };
 
+/**
+ * 截断点落在一次请求中途(旁问比主回答晚结束)时,它在截断点之后的收尾:
+ * 带上才找得到响应的压缩副本,明文那时已经删了。mapped 给出重排后的请求下标,没有就是原下标。
+ */
+export function lateRequestEnds(
+  events: readonly AgentEvent[],
+  selected: readonly AgentEvent[],
+  mapped?: ReadonlyMap<number, number>,
+): AgentEvent[] {
+  const open = new Set<string>();
+  for (const event of selected) {
+    const start = attemptOf(event, "http/start");
+    if (start) open.add(start.key);
+    const end = attemptOf(event, "http/end");
+    if (end) open.delete(end.key);
+  }
+  const ends: AgentEvent[] = [];
+  if (open.size)
+    for (const event of events) {
+      const end = attemptOf(event, "http/end");
+      if (!end || event.type !== "ext/event") continue;
+      const request = mapped ? mapped.get(end.request) : end.request;
+      if (request === undefined || !open.delete(`${request}:${event.payload.attempt}`)) continue;
+      ends.push({ ...event, payload: { ...event.payload, request } });
+    }
+  return ends;
+}
+
 /** 先保持所选历史坐标,末尾继承当前全局元数据,再捕获独立事实。 */
 function captureCopy(
   events: readonly AgentEvent[],
@@ -44,22 +73,7 @@ function captureCopy(
       if ((event.name || undefined) !== sessionName(selected)) additions.push(event);
       break;
     }
-    // 截断点落在一次请求中途(旁问比主回答晚结束):它的收尾在截断点之后,带上才找得到响应的压缩副本,明文那时已经删了。
-    const open = new Set<string>();
-    for (const event of selected) {
-      const start = attemptOf(event, "http/start");
-      if (start) open.add(start.key);
-      const end = attemptOf(event, "http/end");
-      if (end) open.delete(end.key);
-    }
-    if (open.size)
-      for (const event of events) {
-        const end = attemptOf(event, "http/end");
-        if (!end || event.type !== "ext/event") continue;
-        const request = mapped ? mapped.get(end.request) : end.request;
-        if (request === undefined || !open.delete(`${request}:${event.payload.attempt}`)) continue;
-        additions.push({ ...event, payload: { ...event.payload, request } });
-      }
+    additions.push(...lateRequestEnds(events, selected, mapped));
     const original = history(events);
     const copied = history(selected);
     for (const event of original.labels()) {
@@ -425,8 +439,10 @@ function assertSameFacts(
       ) {
         const standard = composeContext(source, index);
         const prepared = prepareToolReplay(source.slice(0, index));
+        // 因总量超限没带的图片由请求自己记着数目:标准投影少带同样几张再比。
+        const omitted = event.images?.omitted;
         const input = (value: Pick<typeof standard, "messages" | "native">) => ({
-          messages: value.messages,
+          messages: omitted ? omitOldestImages(value.messages, omitted) : value.messages,
           ...(value.native && (event.reason !== "compaction" || event.operation === "compact")
             ? { native: value.native }
             : {}),

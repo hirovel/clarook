@@ -23,6 +23,7 @@ import { SessionWork } from "../src/session-work.js";
 import { contentText, textResult } from "../src/tool-result.js";
 import { defineTool, type Tool } from "../src/tools.js";
 import { testImage } from "./helpers/image.js";
+import { testModel } from "./helpers/model.js";
 import { testDirectory } from "./helpers/setup.js";
 
 const echoTool = defineTool({
@@ -1414,6 +1415,9 @@ describe("Agent", () => {
         replayable?: boolean;
         decide?: () => "warm" | "stop";
         tools?: Tool[];
+        /** 当前所选供应商的名字;给了就按它解析每次请求发给谁。 */
+        selected?: () => string;
+        during?: () => void;
       } = {},
     ) => {
       const log = newLog();
@@ -1426,6 +1430,7 @@ describe("Agent", () => {
         model: "fake",
         async complete(input, _tools, opts) {
           calls.push({ input, maxTokens: opts?.maxTokens, retries: opts?.maxRetries });
+          extra.during?.();
           return {
             text: "ok",
             toolCalls: [],
@@ -1444,8 +1449,12 @@ describe("Agent", () => {
         log,
         provider,
         tools: extra.tools ?? [],
+        ...(extra.selected && {
+          resolveModel: () => testModel(provider, undefined, `${extra.selected?.()}/fake`),
+        }),
         cacheWarming: {
           mode,
+          ...(extra.selected && { providerName: extra.selected }),
           facts: () => ({
             ...("ttlMs" in extra
               ? extra.ttlMs !== undefined && { ttlMs: extra.ttlMs }
@@ -1498,6 +1507,19 @@ describe("Agent", () => {
     expect(idle.agent.cacheWarmingStatus.reason).toBe("conversation context changed");
     await advance(270_000);
     expect(idle.calls).toHaveLength(3);
+    // 请求途中换到另一家的同名模型:不再往换走的那家发。
+    let selected = "first";
+    const moved = boot(400_000, "idle", {
+      selected: () => selected,
+      during: () => {
+        selected = "second";
+        moved.agent.setProvider({ ...moved.provider });
+      },
+    });
+    await moved.agent.prompt("switch while this runs");
+    expect(moved.agent.cacheWarmingStatus.reason).toBe("conversation context changed");
+    await advance(270_000);
+    expect(moved.calls).toHaveLength(1);
     // 空闲 30 分钟上限:第 7 次刷新会落在 31.5 分钟,不再安排。
     const capped = boot(400_000, "idle");
     await capped.agent.prompt("long wait");

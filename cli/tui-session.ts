@@ -242,6 +242,11 @@ export async function startTuiSession(options: {
     exited = true;
     options.onExit(error);
   };
+  /** 恢复的会话画不出来:收尾之后把原因交给入口。 */
+  const failStart = (error: unknown) => {
+    const leave = () => exit(errorMessage(error));
+    void close().then(leave, leave);
+  };
   let current: {
     session: Session;
     args: CommonArgs;
@@ -1037,6 +1042,8 @@ export async function startTuiSession(options: {
           const previousBoot = boot;
           try {
             view = showView();
+            // 当场画第一帧:新会话画不出来就在这里报,还退得回去;等下一拍才画,出错就是整个界面退出。
+            view.tui.renderNow();
             prepared.binding.view = view;
             current = { session, args, view, runtime: prepared.runtime, binding: prepared.binding };
             prepared.runtime.activate();
@@ -1045,11 +1052,18 @@ export async function startTuiSession(options: {
             boot = preparedBoot;
             switched = true;
           } catch (error) {
-            view?.stop();
+            view?.stop({ preserveScreen: true });
             if (previousTheme) applyTheme(previousTheme);
             current = old;
             boot = previousBoot;
-            old.view = prepareView(old.session, old.args, old.runtime, previousBoot)();
+            try {
+              old.view = prepareView(old.session, old.args, old.runtime, previousBoot)();
+              old.view.tui.renderNow();
+            } catch {
+              // 启动时原来的界面画的就是这份会话:没有界面可退回。
+              failStart(error);
+              return;
+            }
             if (old.binding) old.binding.view = old.view;
             old.runtime?.activate();
             if (!old.runtime) old.view.setDraft(draft);
@@ -1317,10 +1331,7 @@ export async function startTuiSession(options: {
       current = {
         session,
         args: options.args,
-        view: prepareView(session, options.args, undefined, boot, (error) => {
-          const leave = () => exit(errorMessage(error));
-          void close().then(leave, leave);
-        })(),
+        view: prepareView(session, options.args, undefined, boot, failStart)(),
       };
     } catch (error) {
       if (!options.session) session.log.recording?.dispose();

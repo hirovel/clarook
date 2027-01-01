@@ -185,12 +185,16 @@ export class Image implements Component {
   readonly id = nextId++;
   readonly size: ImageSize;
 
+  readonly data: string;
+
   constructor(
-    readonly data: string,
+    data: string,
     private readonly mimeType: string,
     private readonly theme: ImageTheme,
     private readonly options: ImageOptions = {},
   ) {
+    // 数据原样写进终端的图片序列。会话文件里的不一定是 base64:控制字符会提前结束序列,再开一条别的。
+    this.data = data.replace(/\p{Cc}/gu, "");
     this.size = imageDimensions(data, mimeType) ?? { widthPx: 800, heightPx: 600 };
     registry.set(this.id, new WeakRef(this));
     reclaim.register(this, this.id);

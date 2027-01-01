@@ -56,6 +56,7 @@ import { sessionName, setSessionName } from "../src/session-name.js";
 import { fork, ownEventsStart, taskOnly, userMessagesOnly } from "../src/subagent.js";
 import { toolDefinitionsForRequest } from "../src/tool-definitions.js";
 import type { JsonValue } from "../src/tool-result.js";
+import { testImage } from "./helpers/image.js";
 import { expectedSessionIdentity } from "./helpers/session-copy.js";
 
 let tmp: string | undefined;
@@ -1102,6 +1103,20 @@ describe("listSessions / pruneSessions", () => {
       body: { prefixEvents: 2, tail: [{ role: "user", content: "sibling" }] },
     };
     expect(() => copyHistory(tail, { kind: "route" })).toThrow("nonstandard input");
+    // 因总量超限换成说明的图片不算异形输入:正文在标准投影上少带同样几张。
+    const pictured = source.map((event) =>
+      event.type === "user/message" ? { ...event, images: [testImage] } : event,
+    );
+    pictured[5] = {
+      ...(source[5] as Extract<AgentEvent, { type: "request" }>),
+      body: { prefixEvents: 5, tail: [] },
+      images: { sent: 1, bytes: testImage.data.length, omitted: 1 },
+    };
+    const sent = requestInput(pictured, 5);
+    expect(JSON.stringify(sent).split("Image removed")).toHaveLength(2);
+    const omitted = copyHistory(pictured, { kind: "route" });
+    const copiedTurn = omitted.findIndex((event) => event.type === "request");
+    expect(requestInput(omitted, copiedTurn)).toEqual(sent);
     expect(copyHistory(source, { kind: "tree" })).toEqual(source);
     expect(copyHistory(source, { kind: "route", position: 1 })).toEqual(source.slice(0, 2));
     expect(() => copyHistory(source, { kind: "route", position: 100 })).toThrow(
@@ -1367,6 +1382,13 @@ describe("listSessions / pruneSessions", () => {
     await log.checkpoint(undefined, "turn");
     expect(again).toBeLessThan(later);
     cut.push(copySession(log.events, { kind: "route", position: later }, tmp, log.recording).file);
+    // fork 子 agent 的日志截在同一处(最后一条回答之前),同样要带上收尾。
+    const forked = join(tmp, "forked.jsonl");
+    EventLog.create(fork()({ events: log.events, system: "s", model: "m" }), {
+      filePath: forked,
+      sourceRecording: log.recording as Recording,
+    }).recording?.dispose();
+    cut.push(forked);
     log.recording?.dispose();
     rmSync(join(tmp, "source.records"), { recursive: true, force: true });
     for (const file of cut) {

@@ -2,6 +2,7 @@
 // 渲染器增量画出来的屏幕必须与它逐格相同(字符、样式、光标)。选择、搜索、链接按写明的结果核对。
 import * as fc from "fast-check";
 import { afterEach, expect, it, vi } from "vitest";
+import { hyperlink } from "../cli/ui/capabilities.js";
 import { type Component, Container, CURSOR_MARKER } from "../cli/ui/component.js";
 import { TuiAltScreen } from "../cli/ui/fullscreen.js";
 import { TuiMainScreen } from "../cli/ui/inline.js";
@@ -17,7 +18,7 @@ const SAMPLES = [
   "中文内容也要对齐，宽字符占两格",
   "emoji 😀 mixed 👍🏽 with text",
   `${ESC}[4munderlined${ESC}[24m then ${ESC}[7minverse${ESC}[27m then plain`,
-  `link ${ESC}]8;;https://example.test${ESC}\\here${ESC}]8;;${ESC}\\ after`,
+  `link ${hyperlink("here", "https://example.test")} after`,
   "",
   "a much longer line that will be cut at the edge of a narrow terminal because it keeps going and going",
   "tab   separated   columns",
@@ -331,7 +332,7 @@ it("searches, selects by character, word and line, copies and opens links", asyn
   w.body[20] = "20: split hay";
   w.body[21] = "stack\tof 21";
   w.body[27] = `27: ${ESC}[38;2;162;115;243mviolet${ESC}[39m words`;
-  w.body[28] = `28: see ${ESC}]8;;https://example.test${ESC}\\here${ESC}]8;;${ESC}\\ now`;
+  w.body[28] = `28: see ${hyperlink("here", "https://example.test")} now`;
   const terminal = new VirtualTerminal(60, 16);
   const log: string[] = [];
   const { tui, scroll } = fullscreen(w, terminal, {
@@ -670,6 +671,41 @@ it("places Kitty images once, crops them while scrolling and removes them when t
     expect(inlineClosed).toContain(`a=T,f=100,q=2,C=1,i=${image.id},`);
     expect(inlineClosed).not.toContain(`a=T,f=100,q=2,C=1,i=${inlineShown},`);
     inline.stop({ preserveScreen: true });
+
+    // 外来文字带着图片序列或记号的开头、图片数据里夹着控制字符:别的终端序列仍然写不出去。
+    const planted = "\x1b]52;c;eA==\x07";
+    const forged = new Image(
+      `${testImage.data}\x1b\\${planted}`,
+      testImage.mimeType,
+      { fallbackColor: (text) => text },
+      { maxWidthCells: 12 },
+    );
+    const foreign = [
+      `\x1b_Gx\x1b\\${planted}kitty`,
+      `\x1b]1337;File=x\x07${planted}iterm`,
+      `\x1b_clarook:image;999999;2;2\x07${planted}mark`,
+      `${planted}own${forged.render(40)[0]}`,
+    ];
+    for (const Screen of [TuiAltScreen, TuiMainScreen]) {
+      const shown = new VirtualTerminal(40, 30);
+      const screen = new Screen(shown, true);
+      screen.addChild({ render: () => foreign, invalidate() {} });
+      screen.start();
+      screen.renderNow();
+      expect(shown.raw.join("")).toContain("a=T");
+      expect(shown.raw.join("")).not.toContain("\x1b]52");
+      screen.stop({ preserveScreen: true });
+    }
+    // iTerm2 的图片是整行原样写的:自己的照写,数据里的控制字符同样去掉。
+    setCapabilityOverrides({ images: "iterm2" });
+    const iterm = new VirtualTerminal(40, 30);
+    const itermScreen = new TuiMainScreen(iterm, true);
+    itermScreen.addChild(forged);
+    itermScreen.start();
+    itermScreen.renderNow();
+    expect(iterm.raw.join("")).toContain(`preserveAspectRatio=1:${testImage.data}`);
+    expect(iterm.raw.join("")).not.toContain("\x1b]52");
+    itermScreen.stop({ preserveScreen: true });
   } finally {
     setCapabilityOverrides({});
     setCellSize({ widthPx: 9, heightPx: 18 });

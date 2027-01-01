@@ -82,12 +82,15 @@ describe("主题", () => {
     // 问到终端底色时以它为准;终端不答时在限时内放弃,并恢复输入状态。
     const terminal = (reply?: string) => {
       const listeners = new Set<(chunk: string) => void>();
-      const state = { raw: false, writes: [] as string[] };
+      const state = { raw: false, writes: [] as string[], typed: "" };
       const input = {
         isTTY: true,
         isRaw: false,
         setRawMode: (mode: boolean) => {
           state.raw = mode;
+        },
+        unshift: (chunk: Buffer) => {
+          state.typed += chunk.toString();
         },
         on: (_: string, listener: (chunk: string) => void) => listeners.add(listener),
         off: (_: string, listener: (chunk: string) => void) => listeners.delete(listener),
@@ -107,6 +110,10 @@ describe("主题", () => {
     expect(light.listeners.size).toBe(0);
     const st = terminal("\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\");
     expect(await queryTerminalBackground(st.input, st.output, 50)).toEqual([30, 30, 46]);
+    // 等应答时打的字放回去,应答本身不留下。
+    const typing = terminal("\u4f60\u597d\x1b]11;rgb:0000/0000/0000\x07hi");
+    expect(await queryTerminalBackground(typing.input, typing.output, 50)).toEqual([0, 0, 0]);
+    expect(typing.state.typed).toBe("\u4f60\u597dhi");
     const silent = terminal();
     expect(await queryTerminalBackground(silent.input, silent.output, 10)).toBeUndefined();
     expect(silent.state.raw).toBe(false);

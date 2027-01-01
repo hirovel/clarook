@@ -17,7 +17,7 @@ import type { Provider } from "../src/provider.js";
 import { directoryAt } from "../src/session-directory.js";
 import { systemParts, systemText } from "../src/system-prompt.js";
 import { contentText } from "../src/tool-result.js";
-import { compactionDecisionText } from "./cards.js";
+import { compactionDecisionText, imagesDecisionText } from "./cards.js";
 import { renderExtEvent } from "./ext-events.js";
 import { isGoalCheck } from "./goal.js";
 import { strategyLabel } from "./inspector-compactions.js";
@@ -260,6 +260,8 @@ function decisionText(e: EventOf<"decision">): string {
       return "date changed · one line appended";
     case "execution":
       return `${e.parallel} tool calls ran in parallel · ${e.tools.join(" ")}`;
+    case "images":
+      return imagesDecisionText(e);
     case "compaction":
       return compactionDecisionText(e);
   }

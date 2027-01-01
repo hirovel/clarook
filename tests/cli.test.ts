@@ -292,6 +292,7 @@ describe("真实入口(子进程)", () => {
           extensionDiscovery: "off",
           preservation: "tokens 1",
           modelCycle: ["local:low"],
+          effort: "medium",
           // 模型目录只用随包的那份,不随线上刷新变。
           offline: true,
         },
@@ -319,6 +320,7 @@ describe("真实入口(子进程)", () => {
         CLAROOK_HOME: tmp,
         CLAROOK_CONFIG: config,
         CLAROOK_CREDENTIALS: join(tmp, "absent"),
+        OSC7577_TOKEN: "dummy-token",
       },
       stdio: ["pipe", "pipe", "pipe"],
     });
@@ -534,10 +536,14 @@ describe("真实入口(子进程)", () => {
           { name: "wait", source: "prompt" },
         ],
       });
-      send("shell", "bash", { command: "echo rpc-shell", excludeFromContext: true });
+      send("shell", "bash", {
+        command: 'echo "rpc-shell[$OSC7577_TOKEN]"',
+        excludeFromContext: true,
+      });
       const shell = (await response("shell")).data as { content: string; isError: boolean };
       expect(shell).toMatchObject({
-        content: expect.stringContaining("rpc-shell"),
+        // 终端给界面登记恢复命令的 token,命令读不到。
+        content: expect.stringContaining("rpc-shell[]"),
         isError: false,
       });
       // 扩展接管的命令不在本机执行,回执就是扩展给的结果,日志记下是谁给的。
@@ -676,6 +682,14 @@ describe("真实入口(子进程)", () => {
       send("missing", "switch_session", { sessionPath: join(tmp, "missing.jsonl") });
       await expect(response("missing")).resolves.toMatchObject({ success: false });
       expect((await where("kept")).sessionFile).toBe(branch.sessionFile);
+      // 设成 auto 就是不发:复制与新建都不回到配置里的缺省强度。
+      send("auto-level", "set_thinking_level", { level: "auto" });
+      await expect(response("auto-level")).resolves.toMatchObject({ success: true });
+      for (const type of ["clone", "new_session"]) {
+        send(type, type);
+        await expect(response(type)).resolves.toMatchObject({ data: { cancelled: false } });
+        expect(await where(`${type}-level`)).not.toHaveProperty("thinkingLevel");
+      }
       send("home", "switch_session", { sessionPath: original });
       await expect(response("home")).resolves.toMatchObject({ data: { cancelled: false } });
 
@@ -1097,14 +1111,39 @@ describe("真实入口(子进程)", () => {
     expect(help.code, help.stderr).toBe(0);
     expect(help.stdout).toContain("clarook replay <session.jsonl>");
     expect(help.stdout).toContain("--compaction N [--json]");
-    for (const argv of [[], [join(tmp, "missing.jsonl")]]) {
+    // 文件名与会话文件里的文字都可能是外来的:控制字符不写给终端。
+    const control = /(?!\n)\p{Cc}/u;
+    for (const argv of [[], [join(tmp, "missing\u009d.jsonl")]]) {
       const failed = await run(MAIN, ["replay", ...argv], { cwd: tmp, env });
       expect(failed.code).toBe(2);
       expect(failed.stderr.trim().split("\n")).toHaveLength(1);
+      expect(failed.stderr).not.toMatch(control);
     }
-    const replayed = await run(MAIN, ["replay", source], { cwd: tmp, env });
+    const planted = "\x1b]52;c;QQ==\x07\u009d2;x";
+    const foreign = join(tmp, "foreign.jsonl");
+    const call = { id: "c", name: `read${planted}`, args: {} };
+    const at = "2026-12-01T00:00:00.000Z";
+    writeFileSync(
+      foreign,
+      `${[
+        { type: "session/start", at, model: "m", system: "sys" },
+        { type: "session/directory", at, cwd: `/work${planted}`, environment: "" },
+        { type: "user/message", at, text: "go" },
+        { type: "request", at, model: "m", tools: [], messages: planted, estimatedTokens: 1 },
+        { type: "assistant/message", at, text: "", toolCalls: [call], stopReason: "tool" },
+      ]
+        .map((event) => JSON.stringify(event))
+        .join("\n")}\n`,
+    );
+    const replayed = await run(MAIN, ["replay", foreign], { cwd: tmp, env });
     expect(replayed.code, replayed.stderr).toBe(0);
     expect(replayed.stdout).toContain("5 events");
+    expect(replayed.stdout).not.toMatch(control);
+    // 正被别的进程打开的会话也列出来:工具名与目录同样来自文件。
+    mkdirSync(`${foreign}.lock`);
+    const open = await run(MAIN, ["sessions", "--open", "--dir", tmp], { cwd: tmp, env });
+    expect(open.stdout).toContain("read");
+    expect(open.stdout).not.toMatch(control);
   }, 60000);
 
   it("致命异常的真实入口:TUI退出70并恢复终端;once退出1并清理已拥有与正在准备的资源", async () => {
@@ -1630,8 +1669,9 @@ globalThis.fetch = (input, init) => {
     const project = join(tmp, "A");
     mkdirSync(project);
     writeFileSync(join(project, "AGENTS.md"), "UNIQUE CLI PROJECT INSTRUCTION");
-    const badSkill = join(project, ".agents", "skills", "broken", "SKILL.md");
-    mkdirSync(join(project, ".agents", "skills", "broken"), { recursive: true });
+    // 目录名里的控制字符(C1,三种系统都建得出来)不写给终端。
+    const badSkill = join(project, ".agents", "skills", "bro\u009dken", "SKILL.md");
+    mkdirSync(dirname(badSkill), { recursive: true });
     writeFileSync(badSkill, "---\nname: [broken\n---\nbody");
     const model = await fakeModel();
     const cfg = join(tmp, "config.json");
@@ -1656,7 +1696,7 @@ globalThis.fetch = (input, init) => {
       env: { CLAROOK_CONFIG: cfg, CLAROOK_CREDENTIALS: join(tmp, "no-credentials.json") },
     });
     expect(ok.code, ok.stderr).toBe(0);
-    expect(ok.stderr).toContain(badSkill);
+    expect(ok.stderr).toContain(badSkill.replace("\u009d", ""));
     expect(ok.stderr.match(/Skipped skill /g)).toHaveLength(1);
     const out = JSON.parse(ok.stdout) as Record<string, unknown>;
     expect(out).toMatchObject({ ok: true, model: "m", text: "收到:你好", steps: 1, requests: 1 });

@@ -316,6 +316,8 @@ export type AgentEvent =
        * 记下差异部分:前 prefixEvents 条事件的投影 + tail 里的消息 = 实际发出的全部消息。
        */
       body?: { prefixEvents: number; tail: Message[] };
+      /** 投影里有图片时才记:带了几张、base64 后共多少字节、最旧的几张因总量超限换成了说明。 */
+      images?: { sent: number; bytes: number; omitted: number };
     }
   /** 逻辑模型调用的单次返回事实;不依赖回答或候选是否提交。缺省usage表示供应商没有提供。 */
   | {
@@ -383,6 +385,8 @@ export type AgentEvent =
   | { type: "decision"; at: string; slot: "plan"; reason: "compacted" | "stale"; steps: number }
   /** 事实附注以独立消息注入(目前只有日期变化);贴在工具结果里的附注不记决策,结果本身就是记录。 */
   | { type: "decision"; at: string; slot: "facts"; note: "date" }
+  /** 图片总量超过上限,又有几张旧图不再发送;omitted 是到此为止没带的总数。原图仍在日志里。 */
+  | { type: "decision"; at: string; slot: "images"; omitted: number; rejected?: true }
   /** 执行槽把一批工具调用并行跑了(只在并行策略下、且批内多于一个调用时记)。 */
   | { type: "decision"; at: string; slot: "execution"; parallel: number; tools: string[] }
   /** 压缩尝试没有改变投影;图片仍保留,原因只给人看。 */

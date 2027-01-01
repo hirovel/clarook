@@ -20,6 +20,7 @@ import {
 } from "./inspector-compactions.js";
 import { collectRequests, decisionLines, requestTable, sentLines } from "./inspector-requests.js";
 import { readRequestRecording } from "./session-records.js";
+import { plainDisplayText } from "./tui-format.js";
 
 const USAGE_LINE =
   "usage: clarook replay <session.jsonl> [--request N] [--compaction N [--json]] [--messages]";
@@ -50,7 +51,7 @@ try {
   log = EventLog.load(file);
 } catch (error) {
   // 文件不存在、读不了或坏行:一行原因,与其他准备阶段错误同为退出 2。
-  console.error(errorMessage(error));
+  console.error(plainDisplayText(errorMessage(error)));
   process.exit(2);
 }
 const records = collectRequests(log.events);

@@ -26,6 +26,7 @@ import {
 import { compactRecorded, completeRecorded, type RecordedFailure } from "./exchange.js";
 import { DEFAULT_FACTS, dateNote, type FactsConfig } from "./facts.js";
 import { history, walkBack } from "./history.js";
+import { fitImages, omittedBefore } from "./image-limit.js";
 import { jsonSnapshot } from "./json-snapshot.js";
 import type { EventLog } from "./log.js";
 import {
@@ -203,6 +204,8 @@ export type CompletedRequest = {
   /** request 事件的下标。 */
   request: number;
   routed: boolean;
+  /** 这次请求发给了哪家供应商;宿主没有给出模型定位符时没有。 */
+  providerName?: string;
   /** 这次请求实际所用模型的价格,路由结果带来时才有。 */
   price?: Price;
   effort?: EffortLevel;
@@ -372,7 +375,10 @@ export function recordingProvider(
     provider: Provider,
     messages: Message[],
     estimatedTokens: number | null,
-    facts: Pick<Extract<AgentEvent, { type: "request" }>, "operation" | "effort" | "maxTokens">,
+    facts: Pick<
+      Extract<AgentEvent, { type: "request" }>,
+      "operation" | "effort" | "maxTokens" | "images"
+    >,
   ): number => {
     if (opts.model) opts.onRequestModel?.(opts.model, log.events.length);
     return log.append({
@@ -393,8 +399,12 @@ export function recordingProvider(
   const compact: NonNullable<Provider["compact"]> = async (input, callOpts = {}) => {
     const provider = providerFor(input);
     const estimated = input.native ? null : estimateInput(input.messages);
-    const request = recordRequest(provider, input.messages, estimated, { operation: "compact" });
-    return compactRecorded(log, request, provider, input, {
+    const fitted = fitImages(log.events, provider, input, opts.model);
+    const request = recordRequest(provider, input.messages, estimated, {
+      operation: "compact",
+      ...(fitted.images && { images: fitted.images }),
+    });
+    return compactRecorded(log, request, provider, fitted.input, {
       ...callOpts,
       ...(opts.onRequest && { onRequest: opts.onRequest }),
       ...opts.hooks,
@@ -421,11 +431,13 @@ export function recordingProvider(
         const { messages } = input;
         const { effort: requestedEffort, ...rest } = callOpts;
         const effort = opts.model ? opts.model.effort : (requestedEffort ?? opts.effort);
+        const fitted = fitImages(log.events, provider, input, opts.model);
         const request = recordRequest(provider, messages, estimateInput(messages), {
+          ...(fitted.images && { images: fitted.images }),
           ...(effort !== undefined && { effort }),
           ...(callOpts.maxTokens !== undefined && { maxTokens: callOpts.maxTokens }),
         });
-        return completeRecorded(log, request, provider, input, [], {
+        return completeRecorded(log, request, provider, fitted.input, [], {
           ...rest,
           ...(effort !== undefined && { effort }),
           purpose: "summary",
@@ -907,6 +919,8 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
   let overflowRecovered = false;
   let requestReason: "turn" | "overflow-retry" = "turn";
   let failed: ModelResolveRequest["failed"];
+  /** 上一次因为请求体太大被拒,这一次靠少带图片重发。 */
+  let rejected: true | undefined;
   while (true) {
     if (signal?.aborted) return "aborted";
     deps.drainTasks?.();
@@ -941,7 +955,7 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
       prepared = buildRequestContext(deps, model);
     }
     skipAutoCompaction = false;
-    const { tools, defs, input, body, effort } = prepared;
+    const { tools, defs, body, effort } = prepared;
     // 路由目标贯穿预算和压缩;物理低层仍在发送时捕获自己的适配器。
     const provider = model?.provider ?? deps.provider;
     // SDK物理调用也须继承本次实际强度;目录外的窗口与定位符不能凭空补全。
@@ -952,7 +966,17 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
       ...(cfg && { compaction: { ...cfg } }),
       ...(effort !== undefined && { effort }),
     };
+    const { input, images } = fitImages(log.events, provider, prepared.input, model);
     assertNativeSource(provider, input);
+    if (images?.omitted && images.omitted !== omittedBefore(log.events))
+      log.append({
+        type: "decision",
+        at: now(),
+        slot: "images",
+        omitted: images.omitted,
+        ...(rejected && { rejected }),
+      });
+    rejected = undefined;
     if (model) deps.onRequestModel?.(model, log.events.length);
     const request = log.append({
       type: "request",
@@ -967,6 +991,7 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
       reason: requestReason,
       ...(effort && { effort }),
       ...(body && { body }),
+      ...(images && { images }),
     });
     if (prepared.replay) log.append({ type: "tools/replay", at: now(), ...prepared.replay });
     deps.cacheWarmth?.dispatched();
@@ -1034,8 +1059,13 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
         requestFailure?.source === "provider" &&
         !overflow &&
         isRetryable(err);
-      if (!handedOver && (!cfg || !overflow || overflowRecovered)) return terminal(err);
-      if (!handedOver && cfg && deps.provider === selected) {
+      // 请求体太大而里面有图:照刚记下的拒收再算一遍,能多省几张就直接重发,不先花一次摘要。
+      // 每次都比上次少带,最新一张总留着,所以次数有限;省不动了才压缩。
+      const retry = fitImages(log.events, provider, prepared.input, model).images;
+      if (!handedOver && retry && images && retry.omitted > images.omitted) rejected = true;
+      if (!handedOver && !rejected && (!cfg || !overflow || overflowRecovered))
+        return terminal(err);
+      if (!handedOver && !rejected && cfg && deps.provider === selected) {
         overflowRecovered = true;
         const progressed = await compactContext(deps, cfg, "overflow", undefined, model);
         if (signal?.aborted) return "aborted";
@@ -1058,6 +1088,7 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
       latencyMs: Date.now() - startedAt,
       ...(firstAt !== undefined && { firstMs: firstAt - startedAt }),
     });
+    const sentTo = model && modelRequestFacts(model).provider;
     if (deps.cacheWarmth && turn.stopReason !== "aborted" && !signal?.aborted)
       deps.cacheWarmth.completed({
         provider,
@@ -1066,6 +1097,7 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
         request,
         // 虚拟选择路由出去的请求,下一次未必还去同一个模型。
         routed: model?.selectedModel !== undefined,
+        ...(sentTo && { providerName: sentTo }),
         ...(model?.price && { price: model.price }),
         ...(effort && { effort }),
         ...(turn.usage && { usage: turn.usage }),

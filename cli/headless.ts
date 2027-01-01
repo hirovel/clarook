@@ -174,7 +174,13 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
   let inherit: (input: typeof args) => typeof args = session.resumed
     ? (input) => withResumedSetup(input, boot.config.presets, session.log.events).args
     : (input) => input;
-  const resolveArgs: typeof boot.resolve = (input) => boot.resolve(inherit(input));
+  /** 换会话前已明确不发思考强度(auto):重新解析时不回到命令行或配置里的缺省。 */
+  let effortUnset = false;
+  const resolveArgs: typeof boot.resolve = (input) => {
+    const resolved = boot.resolve(inherit(input));
+    if (effortUnset) delete resolved.effort;
+    return resolved;
+  };
   // 恢复了哪些设置:准备成功之后才说,免得准备失败时先打出一行像是已经恢复成功的话。
   let restoredNote: string | undefined;
   if (session.resumed) {
@@ -673,6 +679,7 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
           steeringMode: agent.steeringMode,
           followUpMode: agent.followUpMode,
         };
+        const unset = target.kind !== "resume" && agent.effort === undefined;
         const directory = runtime.cwd;
         try {
           detach();
@@ -700,6 +707,7 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
             target.kind === "resume"
               ? (input) => withResumedSetup(input, boot.config.presets, next.log.events).args
               : (input) => ({ ...input, ...carried });
+          effortUnset = unset;
           args = resolveArgs(explicit);
           if (!(await bind(directory))) throw new Error("Session preparation was cancelled.");
           ready = started();

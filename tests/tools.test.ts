@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
   closeSync,
   existsSync,
   ftruncateSync,
@@ -10,6 +11,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
   truncateSync,
   writeFileSync,
@@ -36,6 +38,7 @@ import {
   createWriteTool,
   editTool,
   MAX_READ_BYTES,
+  realPath,
 } from "../cli/tools/fs.js";
 import { decodeImage, loadPhoton } from "../src/image-decode.js";
 import { fitToolImages, fitUserMessage, prepareImage } from "../src/image-process.js";
@@ -807,6 +810,7 @@ describe("文件工具", () => {
     ]);
     // 外部改动:当前内容不是 Clarook 最后写下的,默认不覆盖。
     writeFileSync(file("kept.txt"), "user edit");
+    if (process.platform !== "win32") chmodSync(file("new/created.txt"), 0o755);
     const plan = planRestore(log.events, changesAfter(log.events, first), root);
     expect(
       plan.files.map((f) => [
@@ -841,6 +845,8 @@ describe("文件工具", () => {
     });
     expect(readFileSync(file("crlf.txt"), "utf8")).toBe("\uFEFFA\r\nB\r\n");
     expect(readFileSync(file("new/created.txt"), "utf8")).toBe("fresh");
+    if (process.platform !== "win32")
+      expect(statSync(file("new/created.txt")).mode & 0o111).not.toBe(0);
     expect(lastRestore(log.events)).toBeUndefined();
 
     // 用户明确包含时覆盖外部改动。
@@ -1010,6 +1016,28 @@ describe("文件工具", () => {
       files: [],
       directory: root,
     });
+
+    // 别人的会话文件里按进程解析的路径:目录在这里对得上,也不能恢复。别处在项目外的写明在外面。
+    const forged = (path: string, cwd: string) => {
+      const index = log.append({
+        type: "ext/event",
+        at: "t",
+        source: "files",
+        kind: "change",
+        payload: { by: "write", path, cwd, before: null, beforeHash: null, afterHash: "x" },
+      });
+      return planRestore(log.events, [index], process.cwd()).files.map((f) => [f.state, f.outside]);
+    };
+    const here = realPath(process.cwd());
+    const unfixed = [["unfixed", undefined]];
+    expect(forged("package.json", ".")).toEqual(unfixed);
+    expect(forged(join(here, "package.json"), ".")).toEqual(unfixed);
+    expect(forged("package.json", here)).toEqual(unfixed);
+    expect(forged(`${here}/src/../package.json`, here)).toEqual(unfixed);
+    if (process.platform === "linux")
+      expect(forged("/proc/self/cwd/package.json", "/proc/self/cwd")).toEqual(unfixed);
+    expect(forged(join(here, "package.json"), here)).toEqual([["changed", undefined]]);
+    expect(forged(file("kept.txt"), here)).toEqual([["changed", true]]);
 
     const count = changes().length;
     // /settings 为本会话关掉后,重新准备会话资源不会按启动参数打开。

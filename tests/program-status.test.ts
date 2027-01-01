@@ -243,6 +243,9 @@ describe("报告", () => {
     const seen: string[] = [];
     try {
       const views = [new ProcessTerminal(program), new ProcessTerminal(program)] as const;
+      // 标题里有外来文字(会话文件里的模型名):控制字符不能提前结束这条序列。
+      views[0].setTitle("m\x07\x1b]52;c;QQ==\x07\u009d2;x\u009c");
+      expect(written).toHaveBeenCalledWith("\x1b]0;m]52;c;QQ==2;x\x07");
       views[0].start(
         (data) => seen.push(data),
         () => {},

@@ -1014,6 +1014,18 @@ describe("checkpointSummary", () => {
     }
 
     for (const strategy of [llmSummarize(), nativeCompact()]) {
+      // 没有历史:不发请求(这个供应商一被调用就抛错)。
+      const unused = async () => {
+        throw new Error("no request expected");
+      };
+      await expect(
+        strategy({
+          events: BASE.slice(0, 1),
+          window: 100000,
+          targetTokens: 50000,
+          provider: { model: "fake", complete: unused, compact: unused },
+        }),
+      ).resolves.toBeNull();
       for (const timing of ["before", "during"] as const) {
         const controller = new AbortController();
         const reason = new Error(`cancel ${timing}`);

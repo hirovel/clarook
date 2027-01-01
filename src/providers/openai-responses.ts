@@ -672,6 +672,7 @@ export function openaiResponses(opts: OpenAIResponsesOptions): Provider {
     model: opts.model,
     nativeSource: Object.freeze(source),
     fields: OPENAI_RESPONSES_FIELDS,
+    ...(opts.imageInput === false && { imageInput: false }),
     wire,
     compactWire,
     wireMap: (input) => prepare(input).map,

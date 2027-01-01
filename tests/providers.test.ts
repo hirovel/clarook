@@ -765,6 +765,19 @@ it("别的模型给的工具调用 id:不合规的在线路上换成稳定的短
     // 同名模型在另一家供应商下:编号不是自己的。
     expect(read(history("now", "elsewhere"))).toEqual([calls, results]);
   }
+  // 有的端点每轮都从同一个 id 编起,一条回答里也会重复。Anthropic 一次请求里不许重复:后来的换成稳定的新 id,
+  // 调用与它自己的结果同改;先出现的不动,历史变长时前面的也不变。自己的 id 仍不动。
+  ids.push("toolu_ok-1");
+  const once = history("before");
+  const [first = []] = sent.anthropic(once);
+  const [calls = [], results] = sent.anthropic([...once, ...once]);
+  expect(results).toEqual(calls);
+  expect(new Set(calls).size).toBe(ids.length * 2);
+  expect(calls.every((id) => /^[\w-]{1,64}$/.test(id))).toBe(true);
+  expect(calls.slice(0, ids.length)).toEqual(first);
+  expect(first[3]).toBe("toolu_ok-1");
+  expect(sent.anthropic([...once, ...once])).toEqual([calls, results]);
+  expect(sent.anthropic(history("now"))).toEqual([ids, ids]);
 });
 
 describe("toAnthropicWire", () => {
@@ -1070,13 +1083,32 @@ describe("Anthropic thinking 块", () => {
     const aborted = finishAnthropicAcc(acc, true, "claude-sonnet-5");
     expect(aborted.reasoning).toBe("先想一下");
     expect("opaque" in aborted).toBe(false);
+    // 到输出上限时最后一块还没有签名:与打断相同,只留可读文本。
+    feedAnthropicEvent(acc, {
+      type: "content_block_start",
+      index: 3,
+      content_block: { type: "thinking" },
+    });
+    feedAnthropicEvent(acc, {
+      type: "content_block_delta",
+      index: 3,
+      delta: { type: "thinking_delta", thinking: ",再想" },
+    });
+    feedAnthropicEvent(acc, { type: "message_delta", delta: { stop_reason: "max_tokens" } });
+    const cut = finishAnthropicAcc(acc, false, "claude-sonnet-5");
+    expect(cut).toMatchObject({ stopReason: "length", reasoning: "先想一下,再想" });
+    expect(cut.opaque).toEqual(turn.opaque);
   });
 
   it("wire:同模型的 thinking 块原样放在 assistant 内容之首;换模型后丢弃", () => {
     const opaque = {
       kind: "anthropic-thinking",
       model: "claude-sonnet-5",
-      blocks: [{ type: "thinking", thinking: "t", signature: "s" }],
+      blocks: [
+        { type: "thinking", thinking: "t", signature: "s" },
+        // 旧会话里存下的无签名块:发出去会被拒。
+        { type: "thinking", thinking: "cut", signature: "" },
+      ],
     };
     const messages: Message[] = [
       { role: "user", content: "U" },
@@ -1090,6 +1122,13 @@ describe("Anthropic thinking 块", () => {
       thinking: "t",
       signature: "s",
     });
+    // 别家模型走这个协议时可能从不签名:照原样回传。
+    const unsigned = { ...opaque, model: "qwen", blocks: opaque.blocks.slice(1) };
+    const kept = toAnthropicWire(
+      messages.map((m) => (m.role === "assistant" ? { ...m, opaque: unsigned } : m)),
+      { model: "qwen" },
+    );
+    expect(kept.messages[1]?.content[0]).toEqual(unsigned.blocks[0]);
     const other = toAnthropicWire(messages, { model: "claude-opus-5" });
     expect(other.messages[1]?.content.map((b) => b.type)).toEqual(["text", "tool_use"]);
     // 非 Anthropic 的 opaque(如别家适配器留下的)一律忽略

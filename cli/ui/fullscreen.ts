@@ -1,6 +1,6 @@
 // 全屏模式:占用终端的备用屏,自己管滚动。每一帧先排版成一屏格子,再只把变了的格子写出去。
 // 滚轮、拖选复制、点击链接、正文搜索、按提问跳转都在这里,因为它们都要知道屏幕上每一行来自哪里。
-import { getCapabilities, isImageLine } from "./capabilities.js";
+import { getCapabilities, isImageLine, isRawImageLine } from "./capabilities.js";
 import {
   type Cell,
   cellLink,
@@ -945,7 +945,7 @@ export class TuiAltScreen extends TuiBase {
     );
     const nextCache = new Map<string, Cell[]>();
     const screen: Row[] = lines.map((line) => {
-      if (isImageLine(line) && !imageMark(line)) return line;
+      if (isRawImageLine(line)) return line;
       const cells = this.cells(line);
       nextCache.set(line, cells);
       return cells;

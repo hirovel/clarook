@@ -324,7 +324,12 @@ describe("packages", () => {
     expect(await cli("packages", "install", "--local", shared)).toMatchObject({ code: 0 });
     const projectFile = join(work, ".clarook", "packages.json");
     expect(JSON.parse(readFileSync(projectFile, "utf8"))).toEqual(["./shared-pack"]);
-    expect((await cli("packages", "list")).out).toContain(`./shared-pack (project)`);
+    // 声明来自仓库,可能还没受信:列出来的名字不带控制字符。
+    writeFileSync(projectFile, JSON.stringify(["./shared-pack", "./gone\u009d2;x"]));
+    const projectList = (await cli("packages", "list")).out;
+    expect(projectList).toContain(`./shared-pack (project)`);
+    expect(projectList).toContain("Package ./gone2;x is not installed");
+    writeFileSync(projectFile, JSON.stringify(["./shared-pack"]));
     const skipped = await cli("once", "/team x", "--json");
     expect(skipped.code, skipped.out).toBe(0);
     expect(bodies.at(-1)).not.toContain("Team rule");

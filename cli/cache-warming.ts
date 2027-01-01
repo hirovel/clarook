@@ -14,7 +14,7 @@ export type CacheWarmingDecisionHandler = (
   | undefined
   | Promise<{ action?: CacheWarmingAction } | undefined>;
 
-/** 内核要的保活配置。providerName 取当前所选供应商:被路由到别处的请求内核本来就不保。 */
+/** 内核要的保活配置。providerName 是当前所选供应商;存活期、价格与记账用那次请求自己的供应商,途中可能已经换走。 */
 export function cacheWarmingOptions(options: {
   mode: NonNullable<AgentOptions["cacheWarming"]>["mode"];
   settings: () => Pick<ModelSettings, "priceFor" | "cacheFor"> | undefined;
@@ -23,8 +23,9 @@ export function cacheWarmingOptions(options: {
 }): NonNullable<AgentOptions["cacheWarming"]> {
   return {
     ...(options.mode && { mode: options.mode }),
+    providerName: options.providerName,
     facts: (request) => {
-      const providerName = options.providerName();
+      const providerName = request.providerName ?? options.providerName();
       const name = `${providerName}/${request.provider.model}`;
       const cache = options.settings()?.cacheFor?.(name);
       const price = options.settings()?.priceFor?.(name);

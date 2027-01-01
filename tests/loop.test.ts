@@ -7,6 +7,7 @@ import { contextSize } from "../src/context.js";
 import { usageTotals } from "../src/cost.js";
 import type { AgentEvent } from "../src/events.js";
 import { history } from "../src/history.js";
+import { fitImages } from "../src/image-limit.js";
 import { EventLog } from "../src/log.js";
 import { maxSteps, type QueuedMessage, queueToTurnEnd, runTurn, steer } from "../src/loop.js";
 import {
@@ -25,6 +26,7 @@ import type {
   Provider,
 } from "../src/provider.js";
 import { toAnthropicWire } from "../src/providers/anthropic.js";
+import { ProviderError } from "../src/providers/errors.js";
 import { recordUnresolvedCalls } from "../src/recovery.js";
 import { copyHistory } from "../src/session-copy.js";
 import { captureToolDefinitions, toolDefinitionsForRequest } from "../src/tool-definitions.js";
@@ -475,6 +477,127 @@ describe("runTurn", () => {
       );
       expect(log.events.some((e) => e.type === "compaction")).toBe(false);
     }
+  });
+
+  it("图片总量超限:最旧的换成说明,被 413 拒收就减半重发,不压缩;两次切点之间前缀不变,记录能重建实际输入", async () => {
+    const MiB = 1024 * 1024;
+    // [服务端收得下的图片字节, 图片数, 每张字节, 最多被拒几次]
+    for (const [cap, count, size, rejections] of [
+      [30 * MiB, 10, 4 * MiB, 0],
+      [12 * MiB, 8, 4 * MiB, 1],
+      [30 * MiB, 3, 1 * MiB, 0],
+    ] as const) {
+      const log = newLog();
+      log.append({ type: "user/message", at: "t", text: "look" });
+      const sent: { at: number; messages: Message[] }[] = [];
+      let refused = 0;
+      let step = 0;
+      const images = (messages: readonly Message[]) =>
+        messages.flatMap((m) =>
+          m.role === "tool" ? m.content.filter((block) => block.type === "image") : [],
+        );
+      const provider: Provider = {
+        model: "fake",
+        async complete({ messages }) {
+          const bytes = images(messages).reduce((n, image) => n + image.data.length, 0);
+          if (bytes > cap) {
+            refused++;
+            throw new ProviderError("provider 413: too large", { status: 413 });
+          }
+          sent.push({ at: log.events.length - 1, messages });
+          return step < count
+            ? {
+                text: "",
+                toolCalls: [{ id: `c${step}`, name: "see", args: {} }],
+                stopReason: "tool",
+              }
+            : { text: "ok", toolCalls: [], stopReason: "end" };
+        },
+      };
+      const see: Tool = {
+        name: "see",
+        description: "see",
+        parameters: Type.Object({}),
+        execute: async () => ({
+          content: [
+            {
+              type: "image",
+              mimeType: "image/webp",
+              data: `UklGRgAAAABXRUJQ${step++}`.padEnd(size, "A"),
+            },
+          ],
+        }),
+      };
+      const deps = {
+        log,
+        provider,
+        tools: [see],
+        compaction: { strategy: async () => null, window: 200_000 },
+      };
+      expect(await runTurn(deps)).toBe("idle");
+      expect(refused).toBe(rejections);
+      expect(
+        log.events.some(
+          (e) => e.type === "compaction" || (e.type === "decision" && e.slot === "compaction"),
+        ),
+      ).toBe(false);
+      // 同一会话再发一句不再被拒:学到的上限从记录里推出。
+      log.append({ type: "user/message", at: "t", text: "again" });
+      expect(await runTurn(deps)).toBe("idle");
+      expect(refused).toBe(rejections);
+      let moved = 0;
+      for (const [i, request] of sent.entries()) {
+        const event = log.events[request.at];
+        expect(requestMessages(log.events, request.at)).toEqual(request.messages);
+        // 最新一张总在;切点不动时,上一次的消息原样是这一次的开头。
+        if (i > 0)
+          expect(images(request.messages).at(-1)?.data).toMatch(
+            new RegExp(`^UklGRgAAAABXRUJQ${Math.min(i, count) - 1}A`),
+          );
+        const before = sent[i - 1];
+        const cut = (at: number) => {
+          const e = log.events[at];
+          return e?.type === "request" ? (e.images?.omitted ?? 0) : -1;
+        };
+        if (!before || event?.type !== "request") continue;
+        if (cut(before.at) === cut(request.at))
+          expect(request.messages.slice(0, before.messages.length)).toEqual(before.messages);
+        else moved++;
+      }
+      expect(moved).toBe(
+        log.events.filter((e) => e.type === "decision" && e.slot === "images").length,
+      );
+      expect(moved > 0).toBe(count * size > 12 * MiB);
+    }
+
+    // 拒收只在请求多半是图片、又是同一家供应商时才压低上限:文字撑大的由压缩处理。
+    const omitted = (estimatedTokens: number, providerName: string) => {
+      const log = newLog();
+      const request = log.append({
+        type: "request",
+        at: "t",
+        version: "0",
+        model: "fake",
+        provider: providerName,
+        messages: 1,
+        tools: [],
+        estimatedTokens,
+        reason: "turn",
+        images: { sent: 1, bytes: MiB, omitted: 0 },
+      });
+      log.append({ type: "request/error", at: "t", request, status: 413, error: "too large" });
+      const image = { mimeType: "image/webp" as const, data: "A".repeat(MiB) };
+      const provider: Provider = {
+        model: "fake",
+        complete: async () => ({ text: "", toolCalls: [], stopReason: "end" }),
+      };
+      const input = { messages: [{ role: "user" as const, content: "", images: [image, image] }] };
+      const model = { provider, modelLocator: "here/fake", contextWindow: 200_000 };
+      return fitImages(log.events, provider, input, model).images?.omitted;
+    };
+    expect([omitted(2_000, "here"), omitted(300_000, "here"), omitted(2_000, "there")]).toEqual([
+      1, 0, 0,
+    ]);
   });
 
   it("压缩腾不出多少:长出阈值的一成之前不再自动压,原因只记一次;长够了或改了保留量再压", async () => {

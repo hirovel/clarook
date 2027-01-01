@@ -283,7 +283,7 @@ export function sliceByColumn(
 type Link = { params: string; url: string; terminator: string };
 
 /** OSC 8 超链接序列:对象是打开,null 是关闭,undefined 表示不是超链接序列。 */
-function linkOf(code: string): Link | null | undefined {
+export function linkOf(code: string): Link | null | undefined {
   if (!code.startsWith("\x1b]8;")) return undefined;
   const terminator = code.endsWith("\x07") ? "\x07" : "\x1b\\";
   const body = code.slice(4, -terminator.length);

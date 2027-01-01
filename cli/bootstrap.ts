@@ -89,6 +89,7 @@ import {
 import { createRememberTool, type MemoryFiles } from "./tools/memory.js";
 import { createGlobTool, createGrepTool } from "./tools/search.js";
 import { createSkillTool } from "./tools/skill.js";
+import { plainDisplayText } from "./tui-format.js";
 import { installedRoot } from "./update-check.js";
 
 export * from "./args.js";
@@ -673,7 +674,7 @@ export function initializeSession(
       at: now(),
       source: "skills",
       kind: "load-error",
-      payload: { message },
+      payload: { message: plainDisplayText(message) },
     });
   return {
     skillDiscovery: prompt.skillDiscovery,

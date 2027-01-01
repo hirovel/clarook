@@ -1,7 +1,7 @@
 // 现代终端能力:备用屏布局真的画到了 xterm 的备用缓冲区;焦点事件与通知;/copy 的 OSC 52;
 // 路径的 OSC 8 链接;提示标记在整行最前。
 import { spawnSync } from "node:child_process";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
@@ -425,29 +425,58 @@ describe("终端外观", () => {
 });
 
 describe("通知、标题、剪贴板、链接", () => {
-  it.skipIf(process.platform === "win32")("系统没有可选的链接打开器时,进程仍正常返回", () => {
-    const root = testDirectory("tui-no-opener-");
-    const entry = pathToFileURL(resolve("cli/terminal-extras.ts")).href;
-    const child = spawnSync(
-      process.execPath,
-      [
-        "--import",
-        resolve("node_modules/tsx/dist/loader.mjs"),
-        "--input-type=module",
-        "-e",
-        `import { openUrl } from ${JSON.stringify(entry)};
+  it.skipIf(process.platform === "win32")(
+    "打开链接:没有打开器时进程仍正常返回;只开网页、邮件与文件",
+    () => {
+      const root = testDirectory("tui-no-opener-");
+      const entry = pathToFileURL(resolve("cli/terminal-extras.ts")).href;
+      const child = spawnSync(
+        process.execPath,
+        [
+          "--import",
+          resolve("node_modules/tsx/dist/loader.mjs"),
+          "--input-type=module",
+          "-e",
+          `import { openUrl } from ${JSON.stringify(entry)};
         process.env.PATH = ${JSON.stringify(root)};
         openUrl("https://example.invalid");
         setImmediate(() => process.stdout.write("still running"));`,
-      ],
-      {
-        encoding: "utf8",
-        env: { ...process.env, CLAROOK_CREDENTIALS: join(root, "no-credentials.json") },
-      },
-    );
-    expect(child.status, child.stderr).toBe(0);
-    expect(child.stdout).toBe("still running");
-  });
+        ],
+        {
+          encoding: "utf8",
+          env: { ...process.env, CLAROOK_CREDENTIALS: join(root, "no-credentials.json") },
+        },
+      );
+      expect(child.status, child.stderr).toBe(0);
+      expect(child.stdout).toBe("still running");
+      // 别的协议会启动登记了它的程序:打开器收不到。
+      const opened = join(root, "opened");
+      for (const name of ["xdg-open", "open"])
+        writeFileSync(join(root, name), `#!/bin/sh\necho "$1" >> '${opened}'\n`, { mode: 0o755 });
+      const schemes = spawnSync(
+        process.execPath,
+        [
+          "--import",
+          resolve("node_modules/tsx/dist/loader.mjs"),
+          "--input-type=module",
+          "-e",
+          `import { existsSync } from "node:fs";
+        import { openUrl } from ${JSON.stringify(entry)};
+        process.env.PATH = ${JSON.stringify(root)};
+        openUrl("vscode://planted");
+        openUrl("mailto:a@example.invalid");
+        const timer = setInterval(() => existsSync(${JSON.stringify(opened)}) && clearInterval(timer), 20);`,
+        ],
+        {
+          encoding: "utf8",
+          timeout: 20_000,
+          env: { ...process.env, CLAROOK_CREDENTIALS: join(root, "no-credentials.json") },
+        },
+      );
+      expect(schemes.status, schemes.stderr).toBe(0);
+      expect(readFileSync(opened, "utf8")).toBe("mailto:a@example.invalid\n");
+    },
+  );
 
   it("失焦时回合结束发桌面通知加铃,写明项目与结果;有焦点不发,没报告过焦点只在回合够长时发;标题跟状态", async () => {
     vi.stubEnv("TMUX", "");

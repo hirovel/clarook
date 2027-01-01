@@ -1,6 +1,6 @@
 // 行内模式:内容直接写在终端的主屏上,超出一屏的部分进入终端自己的回滚。
 // 已经滚进回滚的行改不了,所以变化若发生在视口之上,只能清屏重画;视口内的变化按格更新。
-import { IMAGE_MARK, isImageLine } from "./capabilities.js";
+import { IMAGE_MARK, isImageLine, isRawImageLine } from "./capabilities.js";
 import {
   type Cell,
   cellsToLine,
@@ -21,6 +21,9 @@ const SYNC_END = `${ESC}[?2026l`;
 const CLEAR_LINE = `${ESC}[2K`;
 const down = (rows: number): string =>
   rows > 0 ? `${ESC}[${rows}B` : rows < 0 ? `${ESC}[${-rows}A` : "";
+
+/** 图片前面的文字可能是外来的:同别的行一样经过格子再写。 */
+const plain = (before: string): string => cellsToLine(lineToCells(before, visibleWidth(before)));
 
 export class TuiMainScreen extends TuiBase {
   readonly mode = "regular";
@@ -116,7 +119,9 @@ export class TuiMainScreen extends TuiBase {
           lines[row] = cellsToLine(cells);
         });
     }
-    const cells = lines.map((line) => (isImageLine(line) ? undefined : lineToCells(line, width)));
+    const cells = lines.map((line) =>
+      isRawImageLine(line) || imageMark(line) ? undefined : lineToCells(line, width),
+    );
     const heightChanged = this.previousHeight > 0 && this.previousHeight !== height;
     // Termux 弹出或收起软键盘时高度会变;此时清屏会把整段历史重放一遍,所以只重算视口位置。
     const keepOnHeightChange = heightChanged && Boolean(process.env.TERMUX_VERSION);
@@ -200,7 +205,7 @@ export class TuiMainScreen extends TuiBase {
             pen.out += `\r${CLEAR_LINE}`;
           }
           goto(row);
-          pen.out += `\r${mark.before}${kittyTransmit(mark)}`;
+          pen.out += `\r${plain(mark.before)}${kittyTransmit(mark)}`;
           row = end;
         }
         continue;
@@ -264,7 +269,7 @@ export class TuiMainScreen extends TuiBase {
       const mark = imageMark(line);
       const end = mark ? Math.min(lines.length, row + mark.visible) - 1 : row;
       if (mark && mark.visible <= height) {
-        pen.out += `${"\r\n".repeat(end - row)}${down(row - end)}\r${mark.before}${kittyTransmit(mark)}${down(end - row)}`;
+        pen.out += `${"\r\n".repeat(end - row)}${down(row - end)}\r${plain(mark.before)}${kittyTransmit(mark)}${down(end - row)}`;
         row = end;
         continue;
       }

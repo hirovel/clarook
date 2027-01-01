@@ -17,7 +17,7 @@ import {
 } from "../provider.js";
 import { contentText } from "../tool-result.js";
 import { parseToolArgs } from "../tools.js";
-import { ANTHROPIC_CALL_ID, madeBy, wireCallId } from "./call-id.js";
+import { ANTHROPIC_CALL_ID, madeBy, repeatedCallId, wireCallId } from "./call-id.js";
 import { ProviderError } from "./errors.js";
 import { fetchModelIds, requestBody } from "./http.js";
 import type { RetryOptions } from "./retry.js";
@@ -74,6 +74,12 @@ export type AnthropicEvent =
 type ThinkingBlock =
   | { type: "thinking"; thinking: string; signature: string }
   | { type: "redacted_thinking"; data: string };
+
+/** Claude 没收到签名的思考块(打断,或到了输出上限)回传必 400;别家走这个协议的模型可能从不签名,照原样回传。 */
+const returnable =
+  (model: string) =>
+  (block: ThinkingBlock): boolean =>
+    block.type !== "thinking" || !!block.signature || !/claude/i.test(model);
 
 /** 存进 assistant/message.opaque 的形态。带模型名:签名跨模型无效,换模型后丢弃。 */
 export type AnthropicOpaque = {
@@ -287,10 +293,13 @@ export function finishAnthropicAcc(
     .map(([, b]) => ({ id: b.id, name: b.name, args: parseToolArgs(b.argsJson) }));
   const usage = anthropicUsage(acc);
   const reasoning = thinkingText(acc);
-  // 打断的半截思考块没有签名,回传必 400,只留可读文本。
+  // 半截的思考块没有签名,只留可读文本;打断的整条不留。
   const blocks = aborted
     ? []
-    : [...acc.thinking.entries()].sort(([a], [b]) => a - b).map(([, b]) => b);
+    : [...acc.thinking.entries()]
+        .sort(([a], [b]) => a - b)
+        .map(([, b]) => b)
+        .filter(returnable(model ?? ""));
   return {
     text: acc.text,
     toolCalls: aborted ? [] : toolCalls,
@@ -315,7 +324,7 @@ export const ANTHROPIC_FIELDS: FieldTable = {
     "system[{type: text, text, cache_control?}]: system messages from the projection move to the top level with a cache breakpoint by default; the breakpoint carries ttl: 1h when cacheRetention is long",
     "messages[].content blocks: thinking{thinking, signature} / redacted_thinking{data} (from the event's opaque data, sent back only to the same model)",
     "messages[].content blocks: text / tool_use{id, name, input} / tool_result{tool_use_id, content, is_error}; the last block carries cache_control",
-    "tool_use.id / tool_use_id: an id from another model outside [a-zA-Z0-9_-] or over 64 characters is replaced with a stable short one; an input that is not an object is sent as {__unparsed: the JSON text}",
+    "tool_use.id / tool_use_id: an id from another model outside [a-zA-Z0-9_-] or over 64 characters is replaced with a stable short one, and so is one that repeats within the request; an input that is not an object is sent as {__unparsed: the JSON text}",
     "tools[{name, description, input_schema}]",
     "thinking{type: adaptive|enabled+budget_tokens|disabled} + output_config.effort: from the effort level and thinkingMode",
     "extraBody passes through for ordinary requests; explicit effort and maxTokens take priority, thinking budget uses the final output limit",
@@ -404,9 +413,26 @@ export function toAnthropicWire(
   };
   // 工具结果跟在发起它的助手消息后面,与那条消息用同一判断。
   let own = false;
-  const wireId = (id: string) => wireCallId(id, ANTHROPIC_CALL_ID, own);
+  // 一次请求里 tool_use 的 id 不许重复。used 数每个 id 出现过几次;
+  // pending 是最近一条助手消息里每个原 id 依次对应的线路 id,结果按同样的先后领取。
+  const used = new Map<string, number>();
+  const pending = new Map<string, string[]>();
+  const callWireId = (original: string): string => {
+    const id = wireCallId(original, ANTHROPIC_CALL_ID, own);
+    const before = used.get(id) ?? 0;
+    used.set(id, before + 1);
+    // 自己的 id 一律原样。
+    const sent = before && !own ? repeatedCallId(id, before) : id;
+    pending.set(original, [...(pending.get(original) ?? []), sent]);
+    return sent;
+  };
+  const resultWireId = (original: string): string =>
+    pending.get(original)?.shift() ?? wireCallId(original, ANTHROPIC_CALL_ID, own);
   for (const m of messages) {
-    if (m.role === "assistant") own = madeBy(m, opts.model, opts.provider);
+    if (m.role === "assistant") {
+      own = madeBy(m, opts.model, opts.provider);
+      pending.clear();
+    }
     if (m.role !== "tool") flushErrorImages();
     if ((m.edited || m.prefixChanged) && !prefixChanged) {
       editBoundary = out.length - 1;
@@ -440,14 +466,15 @@ export function toAnthropicWire(
           isAnthropicOpaque(m.opaque) &&
           (!opts.model || m.opaque.model === opts.model)
         ) {
-          content.push(...m.opaque.blocks);
+          // 旧会话里可能存着无签名的块。
+          content.push(...m.opaque.blocks.filter(returnable(m.opaque.model)));
         }
         // 只有空白的文字块会被拒收(模型常在调用前只写两个换行)。
         if (m.content.trim()) content.push({ type: "text", text: m.content });
         for (const tc of m.toolCalls) {
           content.push({
             type: "tool_use",
-            id: wireId(tc.id),
+            id: callWireId(tc.id),
             name: tc.name,
             input: toolInput(tc.args),
           });
@@ -458,6 +485,7 @@ export function toAnthropicWire(
         break;
       }
       case "tool": {
+        const useId = resultWireId(m.callId);
         const hasImages = m.content.some((part) => part.type === "image");
         const blank = !hasImages && !contentText(m.content).trim();
         const content: string | WireContent[] = blank
@@ -486,7 +514,7 @@ export function toAnthropicWire(
             errorImages.push(
               {
                 type: "text",
-                text: `Image from tool ${m.name} (${wireId(m.callId)}), content block ${index + 1}:`,
+                text: `Image from tool ${m.name} (${useId}), content block ${index + 1}:`,
               },
               {
                 type: "image",
@@ -496,7 +524,7 @@ export function toAnthropicWire(
           });
         const block: WireBlock = {
           type: "tool_result",
-          tool_use_id: wireId(m.callId),
+          tool_use_id: useId,
           content,
           ...(m.isError && { is_error: true }),
         };
@@ -672,6 +700,7 @@ export function anthropic(opts: AnthropicOptions): Provider {
   return {
     model: opts.model,
     fields: ANTHROPIC_FIELDS,
+    ...(opts.imageInput === false && { imageInput: false }),
     wire,
     wireMap: (input) => {
       if (input.native) throw new Error("Anthropic cannot replay a native Responses window.");

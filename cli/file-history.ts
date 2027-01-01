@@ -14,7 +14,7 @@ import {
   rmdirSync,
   rmSync,
 } from "node:fs";
-import { dirname, relative, resolve } from "node:path";
+import { dirname, isAbsolute, normalize, relative, resolve } from "node:path";
 import { type AgentEvent, now } from "../src/events.js";
 import { history } from "../src/history.js";
 import type { EventLog } from "../src/log.js";
@@ -217,11 +217,24 @@ export type RestoreFile = {
   shell?: string;
   /** 显示用:恢复前这个文件相对改前状态的变化。 */
   change: "modified" | "created" | "deleted";
-  /** ready 可直接恢复;changed 需用户明确包含;unsaved、incomplete 与 elsewhere(在别的会话目录里改的)无法恢复。 */
-  state: "ready" | "changed" | "unsaved" | "incomplete" | "elsewhere";
+  /** 在会话目录之外:确认时排在最前,光标停在 Cancel。 */
+  outside?: true;
+  /**
+   * ready 可直接恢复;changed 需用户明确包含;unsaved、incomplete、elsewhere(在别的会话目录里改的)
+   * 与 unfixed(记录的路径不固定)无法恢复。
+   */
+  state: "ready" | "changed" | "unsaved" | "incomplete" | "elsewhere" | "unfixed";
   reason?: string;
 };
 export type RestorePlan = { files: RestoreFile[]; directory?: string };
+
+/**
+ * 记录的路径在哪个进程里读都指同一处。文件历史记的是真实路径,总是这样;别人给的会话文件可以写相对路径、
+ * 带 ".." 的路径或 /proc/self/cwd,它们按打开会话的进程解析,不必知道用户的目录就能对上。
+ * 不要求与现在的真实路径相同:项目搬走后留下链接的、早先按链接路径记的,仍然指同一批文件。
+ */
+const fixedPath = (path: string): boolean =>
+  isAbsolute(path) && !path.split(/[\\/]/).includes("..") && !normalize(path).startsWith("/proc/");
 
 /**
  * 记录里的真实路径现在是不是链接,或经过后来换成链接的目录。只看会话目录与它的共同上级之下的几层:
@@ -314,12 +327,13 @@ export function planRestore(
   }
   const root = directoryKey(cwd);
   const keys = new Map<string, string>();
+  const fixed = (change: FileChange) => fixedPath(change.cwd) && fixedPath(change.path);
   const here = (change: FileChange) => {
     const key = keys.get(change.cwd) ?? directoryKey(change.cwd);
     keys.set(change.cwd, key);
     return key === root;
   };
-  const elsewhere = [...earliest.values()].filter((change) => !here(change));
+  const elsewhere = [...earliest.values()].filter((change) => fixed(change) && !here(change));
   if (elsewhere.length && elsewhere.length === earliest.size)
     return { files: [], directory: (elsewhere[0] as FileChange).cwd };
   const expected = new Map<string, string | null>();
@@ -331,15 +345,17 @@ export function planRestore(
     });
   const files: RestoreFile[] = [];
   for (const change of earliest.values()) {
-    if (!here(change)) {
+    const known = fixed(change);
+    if (!known || !here(change)) {
       files.push({
         path: change.path,
         cwd: change.cwd,
         before: change.before ?? null,
         beforeHash: change.beforeHash ?? null,
-        change: change.before === null ? "created" : "modified",
-        state: "elsewhere",
-        reason: `made in ${change.cwd}`,
+        change: known && change.before === null ? "created" : "modified",
+        ...(known
+          ? { state: "elsewhere", reason: `made in ${change.cwd}` }
+          : { state: "unfixed", reason: "recorded without a fixed full path" }),
       });
       continue;
     }
@@ -357,6 +373,7 @@ export function planRestore(
       path: change.path,
       cwd: change.cwd,
       ...(shell && { shell }),
+      ...(!inside(change.cwd, change.path) && { outside: true as const }),
       ...(change.mode !== undefined && { mode: change.mode }),
       before,
       beforeHash,
@@ -438,6 +455,8 @@ export async function restoreFiles(
       // 断电窗口与 write、edit 相同:文件已改、事件未落盘时,这一处不可撤销。
       const saved = current ? store.put(label(file.path), current, { bounded: true }) : null;
       if (current) await store.checkpointBodies();
+      // 删掉的文件撤销时要新建,权限从这里取。
+      const mode = current && !data ? lstatSync(file.path).mode & 0o777 : undefined;
       const change: FileChange = {
         by: "restore",
         restore: record.id,
@@ -446,6 +465,7 @@ export async function restoreFiles(
         before: saved,
         beforeHash: hash(current),
         afterHash: hash(data),
+        ...(mode !== undefined && { mode }),
       };
       if (data) {
         mkdirSync(dirname(file.path), { recursive: true });

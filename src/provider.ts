@@ -183,6 +183,8 @@ export interface Provider {
   readonly nativeSource?: Omit<NativeWindow, "output">;
   /** 字段清单(可选但建议实现):让"到底发了什么、读了什么"一条命令可查。 */
   readonly fields?: FieldTable;
+  /** false 表示这个模型不收图片,适配器会把图片换成占位文字。 */
+  readonly imageInput?: false;
   complete(input: PreparedInput, tools: ToolDef[], opts?: CompleteOptions): Promise<AssistantTurn>;
   /**
    * 独立原生压缩非system历史;当前system留给后续普通请求,不发送给compact。

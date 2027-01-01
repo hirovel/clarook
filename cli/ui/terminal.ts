@@ -329,6 +329,7 @@ export class ProcessTerminal implements Terminal {
     // 调用方每帧都会来设一次,同一个标题只写一次。
     if (title === this.title) return;
     this.title = title;
-    this.write(`${ESC}]0;${title}\x07`);
+    // 标题里的模型名、目录名与扩展给的文字都可能是外来的:控制字符会提前结束这条序列,再开一条别的。
+    this.write(`${ESC}]0;${title.replace(/\p{Cc}/gu, "")}\x07`);
   }
 }

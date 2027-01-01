@@ -4,13 +4,13 @@
 import { spawn } from "node:child_process";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { Terminal } from "./ui/index.js";
+import { hyperlink, openableLink, type Terminal } from "./ui/index.js";
 
 const BEL = "\x07";
 
 /** 把文本包成 OSC 8 超链接;用 BEL 收尾,和预览转换器与 xterm 都兼容。 */
 export function osc8(text: string, url: string): string {
-  return `\x1b]8;;${url}${BEL}${text}\x1b]8;;${BEL}`;
+  return hyperlink(text, url, BEL);
 }
 
 /** 文件路径的 file:// 地址;相对路径按工作目录解析。 */
@@ -70,8 +70,9 @@ export function withFocusTracking(
 /** OSC 133;A:一步的开头。备用屏的 Ctrl+↑ / Ctrl+↓ 按它跳。 */
 export const PROMPT_MARK = `\x1b]133;A${BEL}`;
 
-/** 用系统默认程序打开一个地址(备用屏里点击链接时)。 */
+/** 用系统默认程序打开一个地址(备用屏里点击链接时)。只开网页、邮件与文件:别的协议会启动登记了它的程序。 */
 export function openUrl(url: string): void {
+  if (!openableLink(url)) return;
   const [cmd, args] =
     process.platform === "win32"
       ? ["rundll32", ["url.dll,FileProtocolHandler", url]]

@@ -12,7 +12,7 @@
 // 本文件只做:建组件树、建 Agent、建 ctx、接检视器与按键、回放历史、返回 TuiApp 接口。
 
 import { existsSync } from "node:fs";
-import { basename, resolve, sep } from "node:path";
+import { basename, dirname, resolve, sep } from "node:path";
 import { Agent, type AgentOptions, type DeliverAs, type QueueMode } from "../src/agent.js";
 import type { Preset, ResultView, ToolPromptsConfig } from "../src/config.js";
 import type { Price } from "../src/cost.js";
@@ -88,6 +88,7 @@ import {
   SessionSetupReview,
   textReview,
 } from "./session-view.js";
+import { latestSession } from "./sessions.js";
 import { childSessionEvents, subName } from "./task-view.js";
 import type { PromptTemplate } from "./templates.js";
 import {
@@ -1508,13 +1509,12 @@ export function createTuiApp(
         previewTimer = undefined;
         try {
           transcript.drawBefore(showHistory);
+          ctx.updateHeader();
+          ctx.updateStatus();
+          tui.renderNow();
         } catch (error) {
           deps.preview?.(error);
-          return;
         }
-        ctx.updateHeader();
-        ctx.updateStatus();
-        tui.requestRender();
       }, PREVIEW_DELAY_MS);
     } else showHistory();
     if (log.events.length === 0) {
@@ -1824,8 +1824,8 @@ export function createTuiApp(
           ctx.req.count > 0 &&
             log.recording &&
             !deps.worktree &&
-            // -c 找的是启动目录里最近的会话;从别处续接来的要写明是哪一份。
-            `Continue it with: clarook ${resolve(launchedIn) === cwd || !log.path ? "-c" : `--resume ${shellArg(log.path)}`}`,
+            // -c 找的是启动目录里最近的会话;它会选到别的(从别处续接、另一个窗口写得更晚)时写明是哪一份。
+            `Continue it with: clarook ${!log.path || (resolve(launchedIn) === cwd && latestSession(dirname(log.path), cwd, true) === log.path) ? "-c" : `--resume ${shellArg(log.path)}`}`,
           ...runningProcessLines(),
         ]
           .filter(Boolean)

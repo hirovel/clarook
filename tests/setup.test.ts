@@ -773,8 +773,8 @@ describe("setup data and persistence", () => {
       await host.close();
       host = undefined;
 
-      // 恢复的会话有一条画不出来的事件:历史是稍后才画的,照样以一行原因结束启动。
-      appendFileSync(damaged, '{"type":"retry","at":"t","attempt":1,"delayMs":5}\n');
+      // 恢复的会话有一条画不出来、打开时又没核对的事件:历史是稍后才画的,照样以一行原因结束启动。
+      appendFileSync(damaged, '{"type":"tools/selection","at":"t","names":5}\n');
       const reasons: (string | undefined)[] = [];
       await startTuiSession({
         boot,
@@ -782,7 +782,20 @@ describe("setup data and persistence", () => {
         terminal: () => new VirtualTerminal(80, 24),
         onExit: (error) => reasons.push(error),
       });
-      await expect.poll(() => reasons).toEqual([expect.stringContaining("undefined")]);
+      await expect.poll(() => reasons).toEqual([expect.stringContaining("not iterable")]);
+      // 缺了必需字段的事件在打开时就报,写明是哪一条;文件随即放开。
+      for (const [event, field] of [
+        ['"type":"user/shell"', "content"],
+        ['"type":"retry"', "error"],
+        ['"type":"ext/event","source":"files","kind":"change","payload":{}', "path"],
+      ] as const) {
+        const broken = join(dir, "broken.jsonl");
+        writeFileSync(broken, `{"type":"session/start","at":"t"}\n{${event},"at":"t"}\n`);
+        for (let again = 0; again < 2; again++)
+          expect(() => openSession({ resume: broken, continue: false })).toThrow(
+            new RegExp(`event 2 .* has no valid ${field}`),
+          );
+      }
     } finally {
       if (host) await host.close();
       rmSync(dir, { recursive: true, force: true });
@@ -1944,6 +1957,24 @@ describe("setup data and persistence", () => {
       expect(host.app()).toBe(view);
       expect(view.draft()).toBe("keep this draft");
       rmSync(legacyInputs);
+      // 画第一帧才出错的会话:退回原来的界面,说明原因。
+      writeFileSync(
+        legacyFile,
+        `${unchangedHistory}{"type":"tools/selection","at":"t","names":5}\n`,
+      );
+      const undrawable = host.switchSession({
+        kind: "resume",
+        file: legacyFile,
+        source: "current",
+        directory: dir,
+      });
+      await vi.waitFor(() => expect(host.app().dialogLines().join("\n")).toContain("not iterable"));
+      host.app().dialogInput("\x1b");
+      await undrawable;
+      expect(host.file()).toBe(original);
+      view = host.app();
+      expect(view.draft()).toBe("keep this draft");
+      writeFileSync(legacyFile, unchangedHistory);
       failTerminalStart = true;
       const failedStart = host.switchSession({
         kind: "resume",

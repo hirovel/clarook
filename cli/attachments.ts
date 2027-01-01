@@ -27,6 +27,13 @@ const FILE_REF = new RegExp(
 const AFTER_REF =
   /[\uff0c\u3002\u3001\uff1b\uff1a\uff01\uff1f\u2026\uff08\uff09\u3008-\u3011\u2018\u2019\u201c\u201d].*$|[,.;:!?)\]}]+$/u;
 
+/** 中文、日文、韩文接着写时不留空格,中间也可能隔一个半角标点:文件名可能在这些位置之前就结束了。 */
+const MAY_END =
+  /(?<=[^\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}])[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu;
+const EXTENSION = /\.[A-Za-z0-9]+$/;
+/** 一处引用最多试这么多个更短的写法。 */
+const MAX_SHORTER = 8;
+
 /** 只附几行:a.ts#12-20,一行写 a.ts#12。名字本来就这样的文件优先,整份附上。 */
 const LINES = /#(\d+)(?:-(\d+))?$/;
 /** 编译器、搜索结果与网页链接里的行号写法。不当成只附几行(冒号后面也可能是别的),只说该怎么写。 */
@@ -133,8 +140,8 @@ export function typedPart(sent: string): { text: string; unnamed: boolean } {
 }
 
 /**
- * source 里的 @引用,按出现顺序。没有引号又连着标点的给两个:照原样的,和去掉标点的;
- * 文件名里可以有标点,哪一个指着文件由调用方看。
+ * source 里的 @引用,按出现顺序。没有引号又连着标点或文字的给几个,从长到短:照原样的、去掉标点的、
+ * 到下一段文字之前为止的。文件名里可以有标点和中文,哪一个指着文件由调用方看。
  */
 export const fileRefs = (source: string): string[] => refGroups(source).flat();
 
@@ -142,7 +149,13 @@ const refGroups = (source: string): string[][] =>
   [...source.matchAll(FILE_REF)].map(([, double, a, single, b, bare]) => {
     if (bare === undefined) return [`${double ?? single}${a ?? b ?? ""}`];
     const path = bare.replace(AFTER_REF, "").replace(AFTER_REF, "");
-    return path && path !== bare ? [bare, path] : [bare];
+    const shorter = [...path.matchAll(MAY_END)]
+      .slice(0, MAX_SHORTER)
+      .map((end) => path.slice(0, end.index).replace(AFTER_REF, ""))
+      // 扩展名只在后半截上:那是另一个文件的名字,不是前半截后面接着写的话。
+      .filter((name) => !EXTENSION.test(path) || EXTENSION.test(name.replace(LINES, "")))
+      .reverse();
+    return [...new Set([bare, path, ...shorter])].filter(Boolean);
   });
 
 const isFile = (path: string): boolean => {
@@ -166,10 +179,13 @@ export function expandFileRefs(
   const attachments: Attachment[] = [];
   const blocks: string[] = [];
   const seen = new Set<string>();
-  // 照原样的那个是文件,就不再看去掉标点的。
-  const refs = refGroups(source).flatMap((group) =>
-    isFile(resolve(cwd, group[0] as string)) ? group.slice(0, 1) : group,
-  );
+  const names = (ref: string) =>
+    isFile(resolve(cwd, ref)) || (LINES.test(ref) && isFile(resolve(cwd, ref.replace(LINES, ""))));
+  // 最长的那个指着文件的才算;都不是文件时逐个看,好说明行号该怎么写。
+  const refs = refGroups(source).flatMap((group) => {
+    const named = group.find(names);
+    return named === undefined ? group : [named];
+  });
   for (const ref of refs) {
     let path = resolve(cwd, ref);
     const asked = LINES.exec(ref);

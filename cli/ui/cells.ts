@@ -1,6 +1,7 @@
 // 单元格屏幕:每个格子是一个字素加它的样式。两帧之间按格比较,只输出变了的格子。
 // 这一层是纯计算:把带控制序列的行变成格子,把两屏格子的差变成要写给终端的字节。
-import { graphemesOf, graphemeWidth, StyleState, sequenceLength } from "./text.js";
+import { isOwnLink } from "./capabilities.js";
+import { graphemesOf, graphemeWidth, linkOf, StyleState, sequenceLength } from "./text.js";
 
 export type Cell = {
   /** 这一格显示的字素。宽字符的后半格是空串,由前半格一起画出。 */
@@ -24,7 +25,9 @@ export function lineToCells(line: string, width: number): Cell[] {
   for (let at = 0; at < line.length && cells.length < width; ) {
     const length = sequenceLength(line, at);
     if (length) {
-      state.apply(line.slice(at, at + length));
+      const code = line.slice(at, at + length);
+      const link = linkOf(code);
+      if (!link || isOwnLink(link.url)) state.apply(code);
       style = state.opening();
       linkClose = state.linkClose();
       at += length;

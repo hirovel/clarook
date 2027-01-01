@@ -805,6 +805,19 @@ describe("@文件引用", () => {
       "odd,",
       "a.txt#1-2",
     ]);
+    // 路径后面直接接着写:到文字或逗号之前为止;名字里有中文的照样先看最长的。
+    writeFileSync(join(dir, "\u7b14\u8bb0.txt"), "note");
+    const joined = expandFileRefs(
+      "@a.txt\u7684\u7b2c\u4e00\u884c @odd,\u7136\u540e @odd\u8bf4\u660e.md @a.txt#1,3 @code \u770b@\u7b14\u8bb0.txt\u7684\u6807\u9898 @a.txt#1,\u7136\u540e @nope\u7684",
+      dir,
+    );
+    expect(joined.attachments.map((a) => a.ref)).toEqual([
+      "a.txt",
+      "odd",
+      "\u7b14\u8bb0.txt",
+      "a.txt#1",
+    ]);
+    expect(sentAttachments(joined.text)?.files).toHaveLength(4);
     // 中文句子不带空格,照原样的那个比文件名的上限还长:不算找不到之外的错误。
     const long = expandFileRefs(`@a.txt\uff0c${"\u5b57".repeat(300)}`, dir);
     expect(long.attachments.map((a) => a.skipped ?? a.ref)).toEqual(["a.txt"]);

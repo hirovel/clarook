@@ -55,6 +55,9 @@ if (
   process.exit(2);
 }
 const target = sub !== undefined && sub in entries ? entries[sub] : undefined;
+const interactive = process.stdin.isTTY && process.stdout.isTTY;
+// 恢复命令的 token 只有界面用,由它自己取走;别的入口先删掉,它们起的命令、MCP 服务器与扩展读不到。
+if (target ? sub !== "tui" : !interactive) delete process.env.OSC7577_TOKEN;
 if (sub === "--version" || sub === "-v") {
   // 只读包元数据,不加载应用。
   const { clarookPackage } = await import("../src/version.js");
@@ -77,7 +80,7 @@ if (sub === "--version" || sub === "-v") {
     }
   }
   await target();
-} else if (process.stdin.isTTY && process.stdout.isTTY) {
+} else if (interactive) {
   await import("./tui.js");
 } else {
   // 输入或输出不是终端(管道、重定向):界面画不出来,按一次性模式跑。要强制开界面写 clarook tui。

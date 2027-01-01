@@ -108,6 +108,7 @@ import { discoverTemplates } from "./templates.js";
 import { applyToolPrompts } from "./tool-prompts.js";
 import { createReadTool, isBuiltinRead } from "./tools/fs.js";
 import { createSkillTool, skillCatalog } from "./tools/skill.js";
+import { plainDisplayText } from "./tui-format.js";
 
 type SessionRuntimeOptions = {
   onContinuationError: (error: unknown) => void;
@@ -754,7 +755,7 @@ export async function prepareSessionRuntime(options: SessionRuntimeOptions) {
           at: now(),
           source: "skills",
           kind: "load-error",
-          payload: { message },
+          payload: { message: plainDisplayText(message) },
         });
     const toolPrompts = resolveToolPrompts(args, boot.config);
     if (options.descriptions)
