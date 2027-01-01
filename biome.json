@@ -7,7 +7,11 @@
       "tests/**",
       "scripts/**",
       "examples/**/*.ts",
-      "examples/**/*.mts"
+      "examples/**/*.mts",
+      "!!.preview",
+      "!!dist",
+      "!!coverage",
+      "!!.claude"
     ]
   },
   "formatter": {
@@ -17,7 +21,15 @@
   },
   "linter": {
     "rules": {
-      "preset": "recommended"
+      "preset": "recommended",
+      "suspicious": {
+        "noImportCycles": {
+          "level": "error",
+          "options": {
+            "ignoreTypes": true
+          }
+        }
+      }
     }
   },
   "overrides": [
@@ -42,6 +54,29 @@
                 "paths": {
                   "@earendil-works/pi-tui": "The interface is built on cli/ui."
                 }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["src/**", "!src/sdk.ts", "!src/sdk-extensions.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "@earendil-works/pi-tui": "The interface is built on cli/ui."
+                },
+                "patterns": [
+                  {
+                    "group": ["../cli/**", "../../cli/**"],
+                    "message": "The kernel does not import the interface. Move the shared part into src/."
+                  }
+                ]
               }
             }
           }
