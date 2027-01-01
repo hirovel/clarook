@@ -1521,6 +1521,13 @@ describe("listSessions / pruneSessions", () => {
       firstUser: "real question",
       lastUser: "later",
     });
+    // `!` 命令也是一条输入,标题写成打的样子,不当成图片。
+    const shell = { type: "user/shell", at: "2026-09-05T10:00:00Z", command: "git status" };
+    writeFileSync(preamble, JSON.stringify(shell));
+    expect(summarizeSession(preamble)).toMatchObject({
+      firstUser: "!git status",
+      lastUser: "!git status",
+    });
     const controlled = sessionRows(
       list.slice(0, 1).map((summary) => ({
         ...summary,
@@ -1996,7 +2003,8 @@ describe("listSessions / pruneSessions", () => {
           .join(""),
       );
     write("a", "Busy \u001b[31mbuild", ...calls);
-    write("b", "Resting", request(1), answer(3));
+    const shell = { type: "user/shell", at: at(0), id: "s", command: "git status", content: "" };
+    write("b", "", shell, request(1), answer(3));
     write("c", "Closed", request(1));
     write("a-sub-1", "Child", request(1));
     // 上一个进程在等模型时被杀,现在又被打开:没有人在等。
@@ -2010,7 +2018,7 @@ describe("listSessions / pruneSessions", () => {
       expect(bytes()).toEqual(before);
       expect(list.map(({ name, state, seconds }) => [name, state, seconds])).toEqual([
         ["Busy build", "running", 60],
-        ["Resting", "idle", 59],
+        ["!git status", "idle", 59],
         ["Reopened", "interrupted", 3662],
       ]);
       const busy = {

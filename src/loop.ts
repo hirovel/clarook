@@ -69,8 +69,6 @@ import { cloneToolValue } from "./tool-values.js";
 import type { Tool } from "./tools.js";
 import { VERSION } from "./version.js";
 
-export { waitForHook };
-
 // ---------- 策略槽(全部是开放接口,内置实现无特权,自定义实现从外部注入) ----------
 
 /** 终止策略:每个 step 结束后询问。返回 null 继续,返回字符串 = 停下的理由。 */

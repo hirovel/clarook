@@ -1,8 +1,8 @@
 import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { cancellable } from "../src/cancellable.js";
 import { errorMessage } from "../src/providers/errors.js";
-import { cancellable } from "../src/session-work.js";
 import type {
   ExtensionCommand,
   LoadedResourcesDiscoverHandler,

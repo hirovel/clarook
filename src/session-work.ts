@@ -513,5 +513,3 @@ export class SessionWork {
     return completion;
   }
 }
-
-export { cancellable };

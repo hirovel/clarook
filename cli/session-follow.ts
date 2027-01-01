@@ -19,7 +19,7 @@ import { pendingUserShells } from "../src/recovery.js";
 import { childDisplayOrder } from "../src/subagent.js";
 import { fmtIdle } from "./cache-cold.js";
 import { crashReason } from "./crash-log.js";
-import { isSessionFile, isSubagentFile, sessionTitle } from "./sessions.js";
+import { isSessionFile, isSubagentFile, sessionTitle, userLine } from "./sessions.js";
 import { G } from "./theme.js";
 import { brief, formatArgs, plainDisplayText } from "./tui-format.js";
 import { sliceByColumn, visibleFormatChars, visibleWidth } from "./ui/index.js";
@@ -280,8 +280,8 @@ export function openSessions(
         else if (e.type === "session/directory") cwd = e.cwd;
         else if (e.type === "request") started ||= !isSideRequest(e);
         // 第一次请求之前连着几条时取最后一条,与会话列表相同:前面的是指令前言。
-        else if (e.type === "user/message" && !started)
-          firstUser = e.text.split("\n").find((line) => line.trim());
+        else if ((e.type === "user/message" || e.type === "user/shell") && !started)
+          firstUser = userLine(e);
       }
       const title = sessionTitle({
         ...(displayName && { displayName }),

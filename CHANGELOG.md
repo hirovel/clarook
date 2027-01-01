@@ -65,6 +65,10 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Fixed
 
+- A session that began with a `!` command was titled `(image)` in the session lists, and had no title in `clarook sessions --open`. The title is now the command, such as `!git status`.
+- When a provider answered with an error status and then stopped sending the text of that error, a request with an API key waited up to five minutes before it was retried. It now counts as stalled after the same time as any other reply.
+- In the inspector, an error while recording a request was listed twice and the cursor stuck on the first entry. Events replaced by a provider's own compaction are shown as covered, not as sent. An edited command, sub-agent report or extension message shows the size of the original, not `0 tok`.
+- `/goal`, `/loop` and `/btw` left out the amount when the price of the model was known only from startup. The line that reports a cache warm-up could use the price of the current model for a model with the same name from another provider.
 - A reply that arrived in full is kept when the connection then stalls or breaks. Before, the whole request was sent again up to three times, and the reply was lost if each attempt ended the same way.
 - An MCP sign-in is no longer lost when the authorization server takes longer than 15 seconds to renew it: the renewal finishes in the background and its token is kept. When the server has forgotten the registered client, the next sign-in registers a new one. A pasted callback address works without `http://`.
 - An unreadable reply from an MCP command server ends the call at once with an unknown outcome instead of waiting for the timeout. MCP tools without parameters are declared with an empty `properties`, which some model servers require.

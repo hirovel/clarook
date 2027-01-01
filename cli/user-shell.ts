@@ -1,11 +1,11 @@
 // 用户 shell 的无界面部分:占用一次本地活动,留存原始输出,写下 user/shell 事实。界面与 RPC 共用。
 import { randomUUID } from "node:crypto";
 import type { Agent } from "../src/agent.js";
+import { cancellable } from "../src/cancellable.js";
 import { type AgentEvent, now } from "../src/events.js";
 import { openOutput } from "../src/exchange.js";
 import type { EventLog } from "../src/log.js";
 import type { TurnOutcome } from "../src/loop.js";
-import { cancellable } from "../src/session-work.js";
 import { ToolOutcomeUnknownError } from "../src/tools.js";
 import { executeUserShell } from "./tools/bash.js";
 

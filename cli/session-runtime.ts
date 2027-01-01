@@ -2,6 +2,7 @@
 
 import { isDeepStrictEqual } from "node:util";
 import type { Agent, AgentOptions } from "../src/agent.js";
+import { waitForHook } from "../src/cancellable.js";
 import { createCodemode } from "../src/codemode.js";
 import { contextSize } from "../src/context.js";
 import { changeContext } from "../src/context-edit.js";
@@ -11,7 +12,7 @@ import { setHistoryLabel } from "../src/history.js";
 import { fitUserMessage } from "../src/image-process.js";
 import { checkedImages, type ImageInput } from "../src/images.js";
 import type { EventLog } from "../src/log.js";
-import { queueToTurnEnd, type TurnDeps, waitForHook } from "../src/loop.js";
+import { queueToTurnEnd, type TurnDeps } from "../src/loop.js";
 import { deriveMessages } from "../src/messages.js";
 import type { ModelResolveRequest, ModelResolver, PreparedModel } from "../src/model.js";
 import { parseEffort } from "../src/provider.js";

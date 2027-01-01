@@ -99,6 +99,19 @@ const SUMMARIZED = new Set([
   "assistant/message",
 ]);
 
+/** 用户一条输入的第一行有字的文字,用作会话标题;`!` 命令写成用户打的样子。只有图片时没有。 */
+export function userLine(event: {
+  type?: string;
+  text?: string;
+  command?: string;
+}): string | undefined {
+  const text = event.type === "user/shell" ? `!${event.command ?? ""}` : (event.text ?? "");
+  return text
+    .split("\n")
+    .find((part) => part.trim())
+    ?.trim();
+}
+
 /** 读一份会话并概括;坏行跳过,不抛。 */
 export function summarizeSession(
   file: string,
@@ -139,6 +152,7 @@ export function summarizeSession(
       at?: string;
       model?: string;
       text?: string;
+      command?: string;
       reason?: string;
       name?: string;
       sessionId?: string;
@@ -170,10 +184,7 @@ export function summarizeSession(
     else if (e.type === "session/model") model = e.model ?? model;
     else if (e.type === "user/message" || e.type === "user/shell") {
       userMessages += 1;
-      const said = (e.text ?? "")
-        .split("\n")
-        .find((part) => part.trim())
-        ?.trim();
+      const said = userLine(e);
       lastUser = said ?? lastUser;
       // 与回合划分同一规则:请求之前连着几条时取最后一条,前面的是 --instructions-as user 的前言。
       if (!started) firstUser = said ?? "(image)";
