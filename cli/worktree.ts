@@ -46,7 +46,7 @@ export function worktreeNameProblem(name: string): string | undefined {
 }
 
 /** 工作树放在仓库根的这个目录下;目录自带只含 * 的 .gitignore,主检出的 git status 看不到它。 */
-export const WORKTREES_DIR = join(".clarook", "worktrees");
+const WORKTREES_DIR = join(".clarook", "worktrees");
 /** 建与删要检出或删掉整棵树,大仓库超过普通命令的 30 秒。 */
 const CHECKOUT_TIMEOUT_MS = 300_000;
 /** 退出检查最多把这么多个 reflog 提交放进一条命令。 */

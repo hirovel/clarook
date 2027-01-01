@@ -14,7 +14,7 @@ import {
 import { sameSetting } from "../src/setup.js";
 import type { CommonArgs } from "./args.js";
 
-export const DISPLAY_KEYS = new Set([
+const DISPLAY_KEYS = new Set([
   "saveInputs",
   "sessionSync",
   "fileHistory",

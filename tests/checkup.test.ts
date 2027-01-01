@@ -1,7 +1,7 @@
-// 真实供应商跑完之后的对照(cli/checkup.ts):判据要能在真数据上说对话,所以先在造出来的会话上验它。
+// 真实供应商跑完之后的对照(scripts/checkup-report.ts):判据要能在真数据上说对话,所以先在造出来的会话上验它。
 // 一条干净会话该全过;一条有毛病的会话该逐条指出毛病在第几次请求。
 import { describe, expect, it } from "vitest";
-import { analyze, reportLines } from "../cli/checkup.js";
+import { analyze, reportLines } from "../scripts/checkup-report.js";
 import { usageTotals } from "../src/cost.js";
 import type { AgentEvent } from "../src/events.js";
 

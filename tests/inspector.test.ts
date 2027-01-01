@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Type } from "@sinclair/typebox";
 import { describe, expect, it } from "vitest";
-import { analyze } from "../cli/checkup.js";
 import { RequestInspector } from "../cli/inspector.js";
 import { receivedBlocks } from "../cli/inspector-bodies.js";
 import {
@@ -20,6 +19,7 @@ import { collectRequests, messageBodyLines, requestUsage } from "../cli/inspecto
 import { type RequestRecording, readRequestRecording } from "../cli/session-records.js";
 import { timelineLines, timelineSummary, turnStarts, turnTimeline } from "../cli/timeline.js";
 import { unusedDefinitions } from "../cli/unused-definitions.js";
+import { analyze } from "../scripts/checkup-report.js";
 import { toolDefinitionTokens } from "../src/context.js";
 import type { AgentEvent } from "../src/events.js";
 import { EventLog } from "../src/log.js";

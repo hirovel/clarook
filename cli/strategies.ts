@@ -27,14 +27,13 @@ import { acquireExtensionCode } from "./extension-code.js";
 export const RESERVE = DEFAULT_COMPACTION_SETTINGS.compactionReserve;
 
 type SummaryOptions = NonNullable<Parameters<typeof llmSummarize>[0]>;
-export const BUILTIN_STRATEGIES: Record<string, (options?: SummaryOptions) => CompactionStrategy> =
-  {
-    llm: (options) => llmSummarize(options),
-    clear: () => clearToolResults(),
-    pipeline: (options) => pipeline(clearToolResults(), llmSummarize(options)),
-    summary: (options) => checkpointSummary(options),
-    native: () => nativeCompact(),
-  };
+const BUILTIN_STRATEGIES: Record<string, (options?: SummaryOptions) => CompactionStrategy> = {
+  llm: (options) => llmSummarize(options),
+  clear: () => clearToolResults(),
+  pipeline: (options) => pipeline(clearToolResults(), llmSummarize(options)),
+  summary: (options) => checkpointSummary(options),
+  native: () => nativeCompact(),
+};
 
 /** 可以预演的策略:本文件造出的内置文字策略。原生压缩由供应商决定,外部模块可能有副作用,都不预演。 */
 const rehearsable = new WeakSet<CompactionStrategy>();

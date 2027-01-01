@@ -12,13 +12,22 @@ export function diffLines(oldText: string, newText: string): DiffLine[] {
   return compare(oldText.split("\n"), newText.split("\n"));
 }
 
-function compare(a: string[], b: string[]): DiffLine[] {
-  if (a.length <= MAX_LINES && b.length <= MAX_LINES) return compareShort(a, b);
+/** 两侧开头与结尾各有几行相同;两段不重叠。 */
+export function commonEnds(
+  a: readonly string[],
+  b: readonly string[],
+): [head: number, tail: number] {
   let head = 0;
   while (head < a.length && head < b.length && a[head] === b[head]) head++;
   let tail = 0;
   while (tail < a.length - head && tail < b.length - head && a.at(-1 - tail) === b.at(-1 - tail))
     tail++;
+  return [head, tail];
+}
+
+function compare(a: string[], b: string[]): DiffLine[] {
+  if (a.length <= MAX_LINES && b.length <= MAX_LINES) return compareShort(a, b);
+  const [head, tail] = commonEnds(a, b);
   const was = a.slice(head, a.length - tail);
   const now = b.slice(head, b.length - tail);
   const parts = [marked(" ", a.slice(0, head))];

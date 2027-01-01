@@ -30,6 +30,7 @@ import {
 } from "./bootstrap.js";
 import type { LoadedExtensionModule } from "./extensions.js";
 import { applyKeybindings, resolveKeybindings } from "./keybindings.js";
+import type { McpServerStatus } from "./mcp/bridge.js";
 import { McpConnections } from "./mcp/connections.js";
 import { type ModelChoice, prepareChoice } from "./model-settings.js";
 import { themeSources } from "./packages.js";
@@ -78,6 +79,109 @@ function trustedNote(cwd: string): string {
         ]
       : []),
   ].join("\n");
+}
+
+/** 换会话时有工具或连接用不了:返回选中的那一行,取消是 undefined;“Review details”看完接着问。 */
+async function chooseUnavailable(
+  view: TuiApp,
+  {
+    missingTools,
+    unavailable,
+    searchTools,
+    closed,
+  }: {
+    missingTools: readonly string[];
+    unavailable: readonly McpServerStatus[];
+    searchTools: boolean;
+    closed: () => boolean;
+  },
+): Promise<string | undefined> {
+  let picked: string | undefined;
+  do {
+    picked = await view.choose("Some capabilities are unavailable", [
+      { label: "Review details", note: "show unavailable tools and connections" },
+      { label: "Retry", note: "prepare this setup again" },
+      { label: "Adjust setup", note: "change model, extensions, or tool switches" },
+      {
+        label: "Continue without unavailable tools",
+        note: "explicitly omit these optional capabilities",
+      },
+      { label: "Cancel", note: "keep the current session" },
+    ]);
+    if (picked === "Review details") {
+      // grep 与 glob 现在要开 searchTools 才提供:旧会话记着它们,只列名字看不出怎么找回来。
+      const search = searchTools
+        ? []
+        : missingTools.filter((name) => name === "grep" || name === "glob");
+      await view.showText(
+        "Unavailable capabilities",
+        [
+          ...missingTools,
+          ...unavailable.map((s) => `${s.name}: ${s.error ?? s.phase}`),
+          ...(search.length
+            ? [
+                `${search.join(" and ")} ${search.length > 1 ? "are" : "is"} offered only with searchTools on: turn it on in /settings or set "searchTools": true under defaults in the config, then start again.`,
+              ]
+            : []),
+        ].join("\n"),
+      );
+    }
+  } while (picked === "Review details" && !closed());
+  return picked;
+}
+
+/**
+ * 换来的会话按当前设置重写系统提示词与开头的前导消息;都记成上下文改动,原事件不动。
+ * preambleTarget 是会话开头那条前导消息的下标,没有就是 undefined。
+ */
+function regeneratePrompt(
+  log: EventLog,
+  prompt: ReturnType<typeof systemPromptFor>,
+  preambleTarget: number | undefined,
+  source: string,
+): void {
+  const target = log.events.findIndex((e) => e.type === "session/start");
+  if (target >= 0)
+    changeContext(log, {
+      type: "set-system",
+      target,
+      value: prompt.system,
+      note: `Session setup: regenerate prompt from ${source}`,
+    });
+  const text = prompt.preamble.map((part) => part.text).join("\n\n");
+  if (preambleTarget === undefined) {
+    if (text) log.append({ type: "user/message", at: now(), text });
+  } else if (!text) changeContext(log, { type: "drop", target: preambleTarget });
+  else if (contextView(log.events, preambleTarget).fields[0]?.current !== text)
+    changeContext(log, { type: "edit", target: preambleTarget, field: "content", value: text });
+}
+
+/** 新会话没准备好:返回选中的那一行,取消是 undefined;看错误与看历史之后接着问。 */
+async function choosePreparationFailed(
+  view: TuiApp,
+  error: string,
+  log: EventLog | undefined,
+  closed: () => boolean,
+): Promise<string | undefined> {
+  let picked: string | undefined;
+  do {
+    picked = await view.choose("Session preparation failed", [
+      { label: "View error", note: error },
+      { label: "Retry", note: "try the selected setup again" },
+      { label: "Adjust setup", note: "repair or replace unavailable components" },
+      ...(log ? [{ label: "View history", note: "read the target without running it" }] : []),
+      { label: "Cancel", note: "keep the current session and draft" },
+    ]);
+    if (picked === "View error") await view.showText("Preparation error", error);
+    if (picked === "View history" && log)
+      await view.showText(
+        "Session history · read only",
+        deriveMessages(log.events)
+          .map((m) => `${m.role}\n${contentText(m.content, { images: true })}`)
+          .join("\n\n"),
+      );
+  } while ((picked === "View history" || picked === "View error") && !closed());
+  return picked;
 }
 
 export async function startTuiSession(options: {
@@ -868,37 +972,12 @@ export async function startTuiSession(options: {
             .statuses()
             .filter((status) => status.phase !== "ready" && status.phase !== "starting");
           if (missingTools.length || unavailable.length) {
-            let picked: string | undefined;
-            do {
-              picked = await old.view.choose("Some capabilities are unavailable", [
-                { label: "Review details", note: "show unavailable tools and connections" },
-                { label: "Retry", note: "prepare this setup again" },
-                { label: "Adjust setup", note: "change model, extensions, or tool switches" },
-                {
-                  label: "Continue without unavailable tools",
-                  note: "explicitly omit these optional capabilities",
-                },
-                { label: "Cancel", note: "keep the current session" },
-              ]);
-              if (picked === "Review details") {
-                // grep 与 glob 现在要开 searchTools 才提供:旧会话记着它们,只列名字看不出怎么找回来。
-                const search = args.searchTools
-                  ? []
-                  : missingTools.filter((name) => name === "grep" || name === "glob");
-                await old.view.showText(
-                  "Unavailable capabilities",
-                  [
-                    ...missingTools,
-                    ...unavailable.map((s) => `${s.name}: ${s.error ?? s.phase}`),
-                    ...(search.length
-                      ? [
-                          `${search.join(" and ")} ${search.length > 1 ? "are" : "is"} offered only with searchTools on: turn it on in /settings or set "searchTools": true under defaults in the config, then start again.`,
-                        ]
-                      : []),
-                  ].join("\n"),
-                );
-              }
-            } while (picked === "Review details" && !closed);
+            const picked = await chooseUnavailable(old.view, {
+              missingTools,
+              unavailable,
+              searchTools: args.searchTools ?? false,
+              closed: () => closed,
+            });
             if (picked !== "Continue without unavailable tools") {
               await prepared.runtime.dispose();
               prepared = undefined;
@@ -979,36 +1058,7 @@ export async function startTuiSession(options: {
           const activatedRuntime = prepared.runtime;
           prepared = undefined;
           try {
-            if (prompt) {
-              const target = session.log.events.findIndex((e) => e.type === "session/start");
-              if (target >= 0)
-                changeContext(session.log, {
-                  type: "set-system",
-                  target,
-                  value: prompt.system,
-                  note: `Session setup: regenerate prompt from ${source}`,
-                });
-            }
-            if (prompt) {
-              const text = prompt.preamble.map((part) => part.text).join("\n\n");
-              if (initialPreambleTarget !== undefined) {
-                if (!text) {
-                  changeContext(session.log, { type: "drop", target: initialPreambleTarget });
-                  initialPreambleTarget = undefined;
-                } else if (
-                  contextView(session.log.events, initialPreambleTarget).fields[0]?.current !== text
-                )
-                  changeContext(session.log, {
-                    type: "edit",
-                    target: initialPreambleTarget,
-                    field: "content",
-                    value: text,
-                  });
-              } else if (text) {
-                const index = session.log.append({ type: "user/message", at: now(), text });
-                if (target.kind === "new") initialPreambleTarget = index;
-              }
-            }
+            if (prompt) regeneratePrompt(session.log, prompt, initialPreambleTarget, source);
           } catch (error) {
             current.view.note(
               failed(`Session is active, but prompt regeneration failed: ${errorMessage(error)}`),
@@ -1071,28 +1121,13 @@ export async function startTuiSession(options: {
             );
             return;
           }
-          let picked: string | undefined;
-          do {
-            picked = await old.view.choose("Session preparation failed", [
-              { label: "View error", note: errorMessage(preparationError) },
-              { label: "Retry", note: "try the selected setup again" },
-              { label: "Adjust setup", note: "repair or replace unavailable components" },
-              ...(session
-                ? [{ label: "View history", note: "read the target without running it" }]
-                : []),
-              { label: "Cancel", note: "keep the current session and draft" },
-            ]);
-            if (!picked || picked === "Cancel") return;
-            if (picked === "View error")
-              await old.view.showText("Preparation error", errorMessage(preparationError));
-            if (picked === "View history" && session)
-              await old.view.showText(
-                "Session history · read only",
-                deriveMessages(session.log.events)
-                  .map((m) => `${m.role}\n${contentText(m.content, { images: true })}`)
-                  .join("\n\n"),
-              );
-          } while ((picked === "View history" || picked === "View error") && !closed);
+          const picked = await choosePreparationFailed(
+            old.view,
+            errorMessage(preparationError),
+            session?.log,
+            () => closed,
+          );
+          if (!picked || picked === "Cancel") return;
           if (picked === "Adjust setup") {
             const reviewed = await old.view.reviewSetup(setup, []);
             if (!reviewed) return;

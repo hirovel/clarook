@@ -21,10 +21,11 @@ import type { EventLog } from "../src/log.js";
 import { errorMessage } from "../src/providers/errors.js";
 import type { ContentRef, Recording } from "../src/recording.js";
 import { pathKey } from "./resource-paths.js";
-import { type DiffLine, diffLines } from "./tools/diff.js";
+import { commonEnds, type DiffLine, diffLines } from "./tools/diff.js";
 import {
   type BeforeWrite,
   inside,
+  isBinary,
   MAX_READ_BYTES,
   overwrite,
   readCurrent,
@@ -99,6 +100,13 @@ export const hash = (bytes: Buffer | null): string | null =>
   bytes ? createHash("sha256").update(bytes).digest("hex") : null;
 export const label = (path: string) => `file before ${path}`;
 
+/** 文件历史的事件都从这里进日志。 */
+export const appendFiles = (
+  log: EventLog,
+  kind: "change" | "restore" | "overflow",
+  payload: FileChange | RestoreRecord | ShellOverflow,
+): number => log.append({ type: "ext/event", at: now(), source: FILES_SOURCE, kind, payload });
+
 /** 目录比较用的键:真实路径;Windows 路径不分大小写,统一小写(与 projectTrustKey 一致,但目录不存在时不报错)。 */
 const directoryKey = (path: string): string => pathKey(realPath(path));
 
@@ -162,13 +170,7 @@ export function fileHistoryHook(log: EventLog): BeforeWrite {
       }
       return () => {
         try {
-          log.append({
-            type: "ext/event",
-            at: now(),
-            source: FILES_SOURCE,
-            kind: "change",
-            payload: change,
-          });
+          appendFiles(log, "change", change);
         } catch {
           // 文件已经写好;记录失败只让这次改动不可恢复。
         }
@@ -450,13 +452,7 @@ export async function restoreFiles(
         if (!current && file.mode !== undefined) closeSync(openSync(file.path, "wx", file.mode));
         overwrite(file.path, data, current);
       } else rmSync(file.path, { force: true });
-      log.append({
-        type: "ext/event",
-        at: now(),
-        source: FILES_SOURCE,
-        kind: "change",
-        payload: change,
-      });
+      appendFiles(log, "change", change);
       record.files.push({ path: file.path, action: data ? "wrote" : "deleted" });
     } catch (error) {
       record.files.push({ path: file.path, action: "skipped", reason: errorMessage(error) });
@@ -464,13 +460,7 @@ export async function restoreFiles(
   }
   const listed = new Map(plan.map((file, index) => [file.path, index]));
   record.files.sort((a, b) => (listed.get(a.path) ?? 0) - (listed.get(b.path) ?? 0));
-  log.append({
-    type: "ext/event",
-    at: now(),
-    source: FILES_SOURCE,
-    kind: "restore",
-    payload: record,
-  });
+  appendFiles(log, "restore", record);
   await log.checkpoint();
   return record;
 }
@@ -589,19 +579,14 @@ export function contentDiff(
     return undefined;
   const sides = [before, after].filter((side): side is Buffer => Buffer.isBuffer(side));
   if (after === "too large" || sides.some((side) => side.length > limit)) return tooLarge(limit);
-  if (sides.some((side) => side.subarray(0, 8192).includes(0)))
-    return "Content not shown: binary file.";
+  if (sides.some(isBinary)) return "Content not shown: binary file.";
   // 空文件没有行,和没有文件一样按整份增删。
   if (!before?.length) return whole("+", after?.toString("utf8") ?? "");
   if (!after?.length) return whole("-", before.toString("utf8"));
   // 先去掉两侧相同的开头与结尾行,只比较中间。
   const a = before.toString("utf8").replace(/\n$/, "").split("\n");
   const b = after.toString("utf8").replace(/\n$/, "").split("\n");
-  let head = 0;
-  while (head < a.length && head < b.length && a[head] === b[head]) head++;
-  let tail = 0;
-  while (tail < a.length - head && tail < b.length - head && a.at(-1 - tail) === b.at(-1 - tail))
-    tail++;
+  const [head, tail] = commonEnds(a, b);
   const same = (lines: string[]): DiffLine[] => lines.map((text) => ({ kind: " ", text }));
   const [was, now] = [a.slice(head, a.length - tail), b.slice(head, b.length - tail)];
   if (!was.length && !now.length)

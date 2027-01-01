@@ -13,7 +13,6 @@ import { connect } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildTools, RESERVE } from "../cli/bootstrap.js";
-import { analyze, recordingCoverage, reportLines } from "../cli/checkup.js";
 import { readRequestRecording } from "../cli/session-records.js";
 import { createTuiApp } from "../cli/tui-app.js";
 import { llmSummarize } from "../src/compaction.js";
@@ -23,6 +22,7 @@ import { usageTotals } from "../src/cost.js";
 import { EventLog } from "../src/log.js";
 import { ansiToHtmlDocument } from "../tests/helpers/ansi-html.js";
 import { VirtualTerminal } from "../tests/helpers/virtual-terminal.js";
+import { analyze, recordingCoverage, reportLines } from "./checkup-report.js";
 
 const outDir = process.argv[2] ?? join(".preview", "rehearsal");
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");

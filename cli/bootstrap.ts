@@ -106,7 +106,7 @@ export { defaultConfigPath };
 
 // 角色与规则。每条都是多家 harness 共有、对应一类实际出过的问题的做法;来源与取舍见 docs/architecture.html。
 // 规则不点工具名:工具可以关掉或换成 PowerShell,而这一段在会话开始时就固定了;哪个工具做什么写在各工具描述里。
-export const BASE_PROMPT = [
+const BASE_PROMPT = [
   "You are a coding assistant working on the user's machine.",
   "- Prefer the dedicated tools over shell commands for reading and changing files. Make independent tool calls in the same turn.",
   "- Match the conventions of the surrounding code.",
@@ -156,7 +156,7 @@ export type Bootstrap = {
   resolve(args: CommonArgs): CommonArgs;
 };
 
-export const NO_PROVIDER = "none";
+const NO_PROVIDER = "none";
 
 /** 占位 provider:任何请求都失败并指向 /login;/models 也不可用。 */
 export function noProviderChoice(): ModelChoice {

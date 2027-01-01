@@ -7,7 +7,7 @@ import { executeUserShell } from "./bash.js";
 import { keepHead } from "./truncate.js";
 
 /** 附给模型的检查输出上限:错误通常在开头,后面多是重复。 */
-export const CHECK_OUTPUT_MAX = 2000;
+const CHECK_OUTPUT_MAX = 2000;
 
 export type AfterWrite = (path: string, ctx: ToolContext) => Promise<string | undefined>;
 

@@ -5,11 +5,11 @@ import { type AgentEvent, isConversationRequest, type Usage } from "../src/event
 import { prefixBreak } from "./input-comparison.js";
 
 /** 重读不到这么多 token、金额也不到 MIN_COST 时不提示。 */
-export const COLD_CACHE_MIN_TOKENS = 20_000;
-export const COLD_CACHE_MIN_COST = 0.1;
+const COLD_CACHE_MIN_TOKENS = 20_000;
+const COLD_CACHE_MIN_COST = 0.1;
 
 /** 下一次请求从头读这些 token 的价格:有缓存写入价按写入价,否则按输入价。 */
-export function rereadCost(price: Price | undefined, tokens: number): number | undefined {
+function rereadCost(price: Price | undefined, tokens: number): number | undefined {
   if (!price) return undefined;
   const write = price.cacheWrite !== undefined && price.cacheWrite > 0;
   return costOf(

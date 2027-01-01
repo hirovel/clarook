@@ -57,7 +57,7 @@ type ResourceKind = keyof PackageResources;
 const KINDS: readonly ResourceKind[] = ["extensions", "skills", "prompts", "themes"];
 const CODE = [".ts", ".js", ".mjs"] as const;
 
-export const packagesDir = (home = clarookHome()): string => join(home, "packages");
+const packagesDir = (home = clarookHome()): string => join(home, "packages");
 const hash = (text: string): string => createHash("sha1").update(text).digest("hex").slice(0, 16);
 // 本地包的身份与相对写法按真实路径算:macOS 的临时目录、经符号链接进入的目录里,
 // process.cwd() 是物理路径,用户给的绝对路径可能是逻辑路径,两边直接比较会认成两个包。
@@ -101,7 +101,7 @@ export function parsePackageSource(source: string, base = process.cwd()): Packag
 }
 
 /** 安装后的包根目录;本地包就是它自己的目录。 */
-export function packageRoot(source: PackageSource, home = clarookHome()): string | undefined {
+function packageRoot(source: PackageSource, home = clarookHome()): string | undefined {
   if (source.kind === "local") return existsSync(source.path) ? source.path : undefined;
   const dir = join(packagesDir(home), source.kind, hash(source.identity));
   if (source.kind === "git") return existsSync(join(dir, ".git")) ? dir : undefined;
@@ -728,7 +728,7 @@ export function labelledThemeSources(
 }
 
 /** 一次性试用的包装在这里,不进任何声明;目录结构与正式安装相同。 */
-export const tryPackagesHome = (home = clarookHome()): string => join(home, "tmp");
+const tryPackagesHome = (home = clarookHome()): string => join(home, "tmp");
 
 /** 命令行 --extension 的值是包来源还是文件路径。本地目录仍按文件路径处理。 */
 export const remotePackageSource = (text: string): boolean =>

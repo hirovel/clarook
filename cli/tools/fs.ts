@@ -75,11 +75,18 @@ export function overwrite(
   }
 }
 
+/** 判断二进制只看开头这么多字节。 */
+const BINARY_SAMPLE_BYTES = 8192;
+
+/** 开头一段里有 NUL 字节就算二进制,与 git 同一判据。 */
+export const isBinary = (bytes: Buffer): boolean =>
+  bytes.subarray(0, BINARY_SAMPLE_BYTES).includes(0);
+
 /** 同一份头部采样同时判断支持的图片与其他二进制,避免重复打开文件。 */
 function readFileHead(path: string): Buffer {
   const fd = openSync(path, "r");
   try {
-    const buf = Buffer.alloc(8192);
+    const buf = Buffer.alloc(BINARY_SAMPLE_BYTES);
     const n = readSync(fd, buf, 0, buf.length, 0);
     return buf.subarray(0, n);
   } finally {
@@ -262,7 +269,7 @@ export function createReadTool(
           `file is ${Math.round(st.size / 1024 / 1024)} MB; specify offset and limit to read a range without loading the whole file.`,
         );
       }
-      if (head.includes(0)) {
+      if (isBinary(head)) {
         throw new Error(
           `${args.path} is a binary file (${st.size} bytes); supported images are PNG, JPEG, GIF, WebP and BMP.`,
         );
@@ -357,7 +364,7 @@ function pickLines(
 }
 
 /** 目录列举:目录在前并以 / 结尾,文件带字节数;空目录说明。 */
-export function listDirectory(dir: string): string {
+function listDirectory(dir: string): string {
   const entries = readdirSync(dir)
     .map((name) => {
       // 悬空的符号链接照样列出:跟随失败时取链接自身,不让一项坏掉整个目录。
@@ -609,7 +616,7 @@ const isEditItem = (value: unknown): value is Json =>
  * edits 发成单个对象、把一项替换平铺在顶层(oldText/newText,可带 replaceAll)。
  * 每种都只有一种解释;其余形状原样交给校验,由校验报错。
  */
-export function prepareEditArguments(raw: unknown): unknown {
+function prepareEditArguments(raw: unknown): unknown {
   if (!isObject(raw)) return raw;
   let edits: unknown = raw.edits;
   if (typeof edits === "string") {

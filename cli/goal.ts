@@ -8,11 +8,11 @@ import { isNavigation } from "../src/history.js";
 import type { EventLog } from "../src/log.js";
 import { errorMessage } from "../src/providers/errors.js";
 import type { TaskSessions } from "../src/subagent.js";
-import { lastVerdict, looseBoolean, oneLine } from "./review.js";
+import { firstLine, lastVerdict, looseBoolean, oneLine } from "./review.js";
 
 export const GOAL_SOURCE = "goal";
 /** 连续这么多个目标轮没有成功的工具调用就暂停。 */
-export const GOAL_IDLE_ROUNDS = 3;
+const GOAL_IDLE_ROUNDS = 3;
 
 const GOAL_CHECK_LEAD = "Goal check from the harness, not a message from the user.";
 
@@ -34,7 +34,7 @@ export const isGoalCheck = (request: AgentEvent | undefined): boolean =>
 export type GoalVerdict = { met: boolean; impossible: boolean; reason: string };
 
 /** 评估理由的上限(字符);超出的截断,末尾一个省略号。 */
-export const GOAL_REASON_MAX = 500;
+const GOAL_REASON_MAX = 500;
 
 /**
  * 理由是模型输出,会进下一轮的自动消息,也上屏幕:所有空白(含换行)压成一个空格,截到上限。
@@ -43,7 +43,7 @@ export const GOAL_REASON_MAX = 500;
 const goalReason = (text: string) => oneLine(text, GOAL_REASON_MAX);
 
 /** met 必须有;impossible 缺省为假;reason 缺省为空。最后一个形状对的对象算数。 */
-export function parseGoalVerdict(text: string): GoalVerdict | undefined {
+function parseGoalVerdict(text: string): GoalVerdict | undefined {
   return lastVerdict(text, (value) => {
     const v = value as Record<string, unknown> | null;
     const met = looseBoolean(v?.met);
@@ -89,8 +89,24 @@ export type GoalDeps = {
   settled?: () => void;
 };
 
-/** 由用户明确发起的工作:只有它能让暂停的目标恢复。 */
-const EXPLICIT: ReadonlySet<AgentRunNotice["source"]> = new Set(["user", "queued", "retry"]);
+/** 由用户明确发起的工作:只有它能让暂停的目标或循环恢复。 */
+export const USER_WORK: ReadonlySet<AgentRunNotice["source"]> = new Set([
+  "user",
+  "queued",
+  "retry",
+]);
+
+/** 结束通知是被等待的:run 放到活动彻底清空之后,接着跑的排队消息或后台回报先开工。 */
+export function afterActivity(
+  agent: Pick<Agent, "activityReceipt">,
+  notice: AgentRunNotice,
+  run: () => void,
+): void {
+  const next = () => queueMicrotask(run);
+  const receipt = agent.activityReceipt;
+  if (receipt?.id === notice.id) receipt.completion.then(next, next);
+  else next();
+}
 
 export class GoalController {
   private goal: GoalState | undefined;
@@ -217,7 +233,7 @@ export class GoalController {
     this.dropped = false;
     const finished = notice.error === undefined && notice.outcome === "idle";
     if (g.phase === "paused") {
-      if (!finished || !EXPLICIT.has(notice.source)) return;
+      if (!finished || !USER_WORK.has(notice.source)) return;
       g.phase = "active";
       g.idle = 0;
       delete g.reason;
@@ -233,13 +249,9 @@ export class GoalController {
     this.settle(g, notice);
   }
 
-  /** 结束通知是被等待的:评估放到活动彻底清空之后,接着跑的排队消息或后台回报先开工。 */
   private settle(g: GoalState, notice: AgentRunNotice): void {
     this.scheduled = true;
-    const next = () => queueMicrotask(() => this.evaluate(g));
-    const receipt = this.deps.agent.activityReceipt;
-    if (receipt?.id === notice.id) receipt.completion.then(next, next);
-    else next();
+    afterActivity(this.deps.agent, notice, () => this.evaluate(g));
   }
 
   private tasksBusy(): boolean {
@@ -374,8 +386,6 @@ export class GoalController {
     }
   }
 }
-
-const firstLine = (text: string) => text.split("\n")[0] ?? text;
 
 /** 暂停原因里点名停下的是什么:评估中跑的 shell 或压缩不是一轮。 */
 const WORK: Record<AgentRunNotice["purpose"], string> = {

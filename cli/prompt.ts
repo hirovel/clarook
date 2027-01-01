@@ -447,14 +447,14 @@ export type DiscoverOptions = {
 // 照 pi 的 resource-loader:AGENTS.override.md 排第一,只替换同目录的其他文件;
 // 大写扩展名的同名文件也认,区分大小写的文件系统上才会是另一个文件。
 const OVERRIDE_FILE = "AGENTS.override.md";
-export const DEFAULT_INSTRUCTION_FILES = [
+const DEFAULT_INSTRUCTION_FILES = [
   OVERRIDE_FILE,
   "AGENTS.md",
   "AGENTS.MD",
   "CLAUDE.md",
   "CLAUDE.MD",
 ];
-export const DEFAULT_INSTRUCTION_BUDGET = 32 * 1024;
+const DEFAULT_INSTRUCTION_BUDGET = 32 * 1024;
 
 /**
  * 发现项目指令文件:Claude Code 用户级 → 全局 → git 根 → … → cwd,每目录取一个。

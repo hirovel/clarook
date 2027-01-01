@@ -20,7 +20,7 @@ export function installedVersion(): string | undefined {
 }
 
 /** 注册表上的最新稳定版;查不到时是 undefined,不区分离线、超时与格式错误。 */
-export async function latestVersion(
+async function latestVersion(
   options: {
     currentVersion?: string;
     timeoutMs?: number;
@@ -68,12 +68,12 @@ export async function checkForUpdate(
 }
 
 /** 从源码检出运行:包根目录下有 .git。 */
-export function sourceCheckout(): boolean {
+function sourceCheckout(): boolean {
   const root = installedRoot();
   return root !== undefined && existsSync(join(root, ".git"));
 }
 
-export const DEFAULT_SELF_UPDATE = ["npm", "install", "-g", "{installSpec}"] as const;
+const DEFAULT_SELF_UPDATE = ["npm", "install", "-g", "{installSpec}"] as const;
 
 /**
  * 更新自身:确有新稳定版(或 force)才运行命令,版本写死为比较过的那个。

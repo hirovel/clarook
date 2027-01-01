@@ -20,10 +20,7 @@ export type { PromptTemplate } from "../src/resource-types.js";
 const CLAUDE_FIELDS = new Set(["description", "argument-hint"]);
 
 /** Claude Code 命令目录:用户级取 clarook 用户目录的同级(测试的临时 home 不会漏到真机),项目级在 git 根。 */
-export function claudeCommandDirs(
-  cwd: string,
-  home = clarookHome(),
-): { user: string; project: string } {
+function claudeCommandDirs(cwd: string, home = clarookHome()): { user: string; project: string } {
   return {
     user: join(dirname(home), ".claude", "commands"),
     project: join(findGitRoot(cwd) ?? cwd, ".claude", "commands"),
@@ -35,7 +32,7 @@ export function parseTemplate(path: string, raw: string): PromptTemplate {
 }
 
 /** Claude Code 命令文件:名字由相对路径决定;读不到的字段与正文写法记进 unsupported。 */
-export function parseClaudeCommand(path: string, raw: string, name: string): PromptTemplate {
+function parseClaudeCommand(path: string, raw: string, name: string): PromptTemplate {
   const { template, metadata } = parseWith(path, raw, name);
   const unsupported = [
     ...Object.keys(metadata)

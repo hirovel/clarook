@@ -3,21 +3,19 @@
 // 归属只到“命令运行期间变了”:用户同时存的文件分不出来。结束后仍在后台写的进程不在范围内。
 // 只给人用:工具结果、工具说明与命令本身都不变;这里的任何失败只停掉本会话的跟踪并留下原因。
 // 改前内容要与原来逐字节相同:已脏和未跟踪的在命令前读进内存;干净的跟踪文件从 git 取,证明不了就标成没有保存。
-import { createHash } from "node:crypto";
 import { type BigIntStats, lstatSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { now } from "../src/events.js";
 import type { EventLog } from "../src/log.js";
 import { errorMessage } from "../src/providers/errors.js";
 import type { Tool } from "../src/tools.js";
 import {
+  appendFiles,
   changeAt,
-  FILES_SOURCE,
   type FileChange,
   fileHistoryEnabled,
+  hash,
   label,
-  type ShellOverflow,
 } from "./file-history.js";
 import {
   type GitRepo,
@@ -34,10 +32,10 @@ import type { ProjectTrustChoice } from "./project-trust.js";
 import { MAX_READ_BYTES, realPath } from "./tools/fs.js";
 
 /** 每条 git 命令的时限:超过就停用,不让每次 shell 调用都等它。 */
-export const SHELL_GIT_TIMEOUT_MS = 2000;
+const SHELL_GIT_TIMEOUT_MS = 2000;
 /** 一次最多留这么多个文件的内容、逐个记这么多处改动。 */
 export const SHELL_MAX_FILES = 500;
-export const SHELL_MAX_BYTES = 64 * 1024 * 1024;
+const SHELL_MAX_BYTES = 64 * 1024 * 1024;
 /** 每次都要逐个看一眼的文件(已脏加未跟踪)的上限:2 万个时每条命令卡住界面约四分之一秒。 */
 const MAX_LISTED = 5000;
 /** 刚改过的文件可能在同一个时钟刻度里再被改而 stat 不变:这么近的不凭 stat 认作没变。 */
@@ -106,7 +104,7 @@ const failed = (result: { message: string }) => new Error(result.message);
 
 function hashOf(saved: Saved): string | null | undefined {
   if (saved.bytes === undefined) return undefined;
-  saved.hash ??= saved.bytes && createHash("sha256").update(saved.bytes).digest("hex");
+  saved.hash ??= hash(saved.bytes);
   return saved.hash;
 }
 
@@ -412,9 +410,6 @@ export function createShellTracker(opts: {
     return true;
   };
 
-  const append = (kind: string, payload: FileChange | ShellOverflow) =>
-    log.append({ type: "ext/event", at: now(), source: FILES_SOURCE, kind, payload });
-
   const record = async (repo: GitRepo, before: Snapshot, after: Snapshot, call: ShellCall) => {
     const store = log.recording;
     if (!store || !fileHistoryEnabled(log)) return;
@@ -428,7 +423,7 @@ export function createShellTracker(opts: {
       cwd: realPath(cwd),
     };
     if (changed.size > SHELL_MAX_FILES) {
-      append("overflow", { ...from, files: changed.size });
+      appendFiles(log, "overflow", { ...from, files: changed.size });
       return;
     }
     // 快照里放不下的在这里另读一遍,只用来算摘要,不留在快照里。
@@ -482,7 +477,7 @@ export function createShellTracker(opts: {
     changes.sort((a, b) => (a.path < b.path ? -1 : 1));
     // 正文先落盘再记引用它的事件,与 write、edit 相同。
     await store.checkpointBodies();
-    for (const change of changes) append("change", change);
+    for (const change of changes) appendFiles(log, "change", change);
   };
 
   return {

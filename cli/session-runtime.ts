@@ -13,7 +13,7 @@ import { checkedImages, type ImageInput } from "../src/images.js";
 import type { EventLog } from "../src/log.js";
 import { queueToTurnEnd, type TurnDeps, waitForHook } from "../src/loop.js";
 import { deriveMessages } from "../src/messages.js";
-import type { PreparedModel } from "../src/model.js";
+import type { ModelResolveRequest, ModelResolver, PreparedModel } from "../src/model.js";
 import { parseEffort } from "../src/provider.js";
 import { errorMessage } from "../src/providers/errors.js";
 import { setSessionSync } from "../src/recording.js";
@@ -108,7 +108,7 @@ import { applyToolPrompts } from "./tool-prompts.js";
 import { createReadTool, isBuiltinRead } from "./tools/fs.js";
 import { createSkillTool, skillCatalog } from "./tools/skill.js";
 
-export async function prepareSessionRuntime(options: {
+type SessionRuntimeOptions = {
   onContinuationError: (error: unknown) => void;
   active?: () => boolean;
   boot: ReturnType<typeof bootstrap>;
@@ -158,34 +158,30 @@ export async function prepareSessionRuntime(options: {
   review?: boolean;
   /** 批准并记下之后用它按受信目录重新解析参数,项目设置层从这次准备起生效。 */
   resolveTrusted?: () => CommonArgs;
-}) {
-  const { boot, sessions } = options;
+};
+
+/**
+ * 扫描项目目录里要许可才能用的东西(扩展、包声明、设置、.mcp.json),看记住的许可或问人,给出一个决定。
+ * 用户取消返回 undefined;批准后参数可能按受信目录重新解析过,以返回的 args 为准。
+ */
+async function reviewProject(
+  options: Pick<
+    SessionRuntimeOptions,
+    "args" | "confirmProjectExtensions" | "review" | "resolveTrusted"
+  >,
+  cwd: string,
+  entryCwd: string,
+  mcpConfig: McpConfig | undefined,
+) {
   let args = options.args;
-  const log = sessions.log;
-  const directory = await prepareSessionDirectory(log, {
-    entryCwd: options.entryCwd ?? process.cwd(),
-    ...((options.directory !== undefined ||
-      (!options.resumed && !log.events.some((event) => event.type === "session/start"))) && {
-      directory: options.directory ?? options.entryCwd ?? process.cwd(),
-    }),
-    ...(options.chooseDirectory && { chooseDirectory: options.chooseDirectory }),
-    // 提交时再读段设置:参数在准备过程中会按扩展声明重新解析。
-    environment: (cwd) => environmentFor(args.promptSections)(cwd),
-  });
-  if (!directory) return undefined;
-  const { cwd } = directory;
-  const explicitCwd =
-    options.argv && options.argv.mode !== "history" ? (options.entryCwd ?? process.cwd()) : cwd;
   // 项目声明的包能带扩展代码,与项目扩展同属一份按目录记住的许可。
   const scanProject = () =>
     scanProjectExtensions(cwd, {
       mode: args.extensionDiscovery,
       explicit: args.extensions,
-      entryCwd: explicitCwd,
+      entryCwd,
     });
   let scan = scanProject();
-  // 审核列出的服务器与之后连接的是同一份快照,审核后改 .mcp.json 不会启动没看过的命令。
-  const mcpConfig = mcpConfigOf(boot.config.mcp);
   let projectMcp: ReturnType<typeof projectMcpReview>;
   let unreadableMcp = false;
   try {
@@ -231,7 +227,45 @@ export async function prepareSessionRuntime(options: {
     }
   } else if (unreadableMcp && !extensionReview)
     process.stderr.write(`${untrustedProjectNotice(cwd)}\n`);
-  const { extensions, projectPackages, projectPackagesError } = scan;
+  return { args, scan, projectMcp, extensionReview, useProjectExtensions };
+}
+
+export async function prepareSessionRuntime(options: SessionRuntimeOptions) {
+  const { boot, sessions } = options;
+  let args = options.args;
+  const log = sessions.log;
+  const directory = await prepareSessionDirectory(log, {
+    entryCwd: options.entryCwd ?? process.cwd(),
+    ...((options.directory !== undefined ||
+      (!options.resumed && !log.events.some((event) => event.type === "session/start"))) && {
+      directory: options.directory ?? options.entryCwd ?? process.cwd(),
+    }),
+    ...(options.chooseDirectory && { chooseDirectory: options.chooseDirectory }),
+    // 提交时再读段设置:参数在准备过程中会按扩展声明重新解析。
+    environment: (cwd) => environmentFor(args.promptSections)(cwd),
+  });
+  if (!directory) return undefined;
+  const { cwd } = directory;
+  const explicitCwd =
+    options.argv && options.argv.mode !== "history" ? (options.entryCwd ?? process.cwd()) : cwd;
+  // 审核列出的服务器与之后连接的是同一份快照,审核后改 .mcp.json 不会启动没看过的命令。
+  const mcpConfig = mcpConfigOf(boot.config.mcp);
+  const reviewed = await reviewProject(options, cwd, explicitCwd, mcpConfig);
+  if (!reviewed) return undefined;
+  args = reviewed.args;
+  const { projectMcp, extensionReview, useProjectExtensions } = reviewed;
+  /** 扩展自己的失败:记进那份日志,宿主在场时也说一句。 */
+  const reportFailure = (target: EventLog, message: string) => {
+    target.append({
+      type: "ext/event",
+      at: now(),
+      source: "extensions",
+      kind: "lifecycle-error",
+      payload: { message },
+    });
+    options.reportExtensionError?.(message);
+  };
+  const { extensions, projectPackages, projectPackagesError } = reviewed.scan;
   // 已安装的包来自用户声明或已受信项目的声明;它的扩展入口排在其余候选之后,同一文件不重复导入。
   const declaredPackages = resolvePackages(
     boot.config.packages,
@@ -430,15 +464,7 @@ export async function prepareSessionRuntime(options: {
           sent.then(settle, (error) => {
             settle();
             // 扩展多半不等这个 Promise:调完图后才出的失败报到扩展错误里(照 pi),不留成未处理的拒绝。
-            const message = `sendUserMessage from ${source} failed: ${errorMessage(error)}`;
-            target.append({
-              type: "ext/event",
-              at: now(),
-              source: "extensions",
-              kind: "lifecycle-error",
-              payload: { message },
-            });
-            options.reportExtensionError?.(message);
+            reportFailure(target, `sendUserMessage from ${source} failed: ${errorMessage(error)}`);
           });
           return sent;
         },
@@ -852,16 +878,7 @@ export async function prepareSessionRuntime(options: {
       const tools: Tool[] = [];
       state.tools = tools;
       const location = { file: target.path ?? "", cwd };
-      const report = (message: string) => {
-        target.append({
-          type: "ext/event",
-          at: now(),
-          source: "extensions",
-          kind: "lifecycle-error",
-          payload: { message },
-        });
-        options.reportExtensionError?.(message);
-      };
+      const report = (message: string) => reportFailure(target, message);
       const notify = async (event: Parameters<typeof notifyLifecycle>[1]) => {
         await started;
         await notifyLifecycle(
@@ -1464,9 +1481,7 @@ export async function prepareSessionRuntime(options: {
         get model() {
           return options.current?.()?.model ?? prepareChoice(choice, compaction);
         },
-        resolveModel: function resolve(
-          request: import("../src/model.js").ModelResolveRequest,
-        ): ReturnType<import("../src/model.js").ModelResolver> {
+        resolveModel: function resolve(request: ModelResolveRequest): ReturnType<ModelResolver> {
           // 这些拒绝都发生在用户消息入日志之后:日志只追加,它留在对话里,随下一条一起发出。报错照实说。
           // 循环开的一轮也是 user 消息,但不是用户亲手发的:不对它说这句。
           const refuse = (message: string) =>

@@ -3,17 +3,17 @@
 // 入口是 scripts/checkup.ts。判据里最要紧的是 A:没有编辑、丢弃或压缩时,上一次发出的整段消息必须是
 // 这一次的前缀 —— 这是"内核不在最新消息之前插东西"在真实数据上的可证形态,也是缓存不被自己打断的保证。
 
+import { predictedCache } from "../cli/cards.js";
+import { prefixBreaks, unchangedTextPrefix } from "../cli/input-comparison.js";
+import { collectCompactions } from "../cli/inspector-compactions.js";
+import { fmtMs, fmtTok } from "../cli/inspector-format.js";
+import { collectRequests, requestUsage } from "../cli/inspector-requests.js";
+import { readRequestRecording } from "../cli/session-records.js";
+import { restoreSessionSetup } from "../cli/session-setup.js";
 import { estimateAfter } from "../src/compaction.js";
 import type { UsageTotals } from "../src/cost.js";
 import { type AgentEvent, isConversationRequest } from "../src/events.js";
 import { composeContext, type Message, requestMessages } from "../src/messages.js";
-import { predictedCache } from "./cards.js";
-import { prefixBreaks, unchangedTextPrefix } from "./input-comparison.js";
-import { collectCompactions } from "./inspector-compactions.js";
-import { fmtMs, fmtTok } from "./inspector-format.js";
-import { collectRequests, requestUsage } from "./inspector-requests.js";
-import { readRequestRecording } from "./session-records.js";
-import { restoreSessionSetup } from "./session-setup.js";
 
 export type CheckupRow = {
   n: number;

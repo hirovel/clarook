@@ -1,14 +1,14 @@
 // 真实供应商跑过之后的对照:读一份会话文件,把内核发请求前的预测与供应商回来的实测摆在一起,
-// 再跑一组自动判据(判据与报告在 cli/checkup.ts)。离线、只读:不联网、不改文件、不读凭据;
+// 再跑一组自动判据(判据与报告在 checkup-report.ts)。离线、只读:不联网、不改文件、不读凭据;
 // key 从不进会话文件,也不进这里的输出,报告可以原样贴回对话。
 // 用法:pnpm checkup sessions/<文件>.jsonl [--json]
 
 import { existsSync } from "node:fs";
-import { analyze, recordingCoverage, reportLines } from "../cli/checkup.js";
 import { loadRegistrySync, resolveCapabilities } from "../cli/registry.js";
 import { defaultConfigPath, type KernelConfig, loadConfig, resolveModel } from "../src/config.js";
 import { type Price, usageTotals } from "../src/cost.js";
 import { EventLog } from "../src/log.js";
+import { analyze, recordingCoverage, reportLines } from "./checkup-report.js";
 
 const [file, ...flags] = process.argv.slice(2);
 if (!file) {

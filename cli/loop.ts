@@ -9,12 +9,14 @@ import { type AgentEvent, now as stamp } from "../src/events.js";
 import { isNavigation } from "../src/history.js";
 import type { EventLog } from "../src/log.js";
 import { errorMessage } from "../src/providers/errors.js";
+import { afterActivity, USER_WORK } from "./goal.js";
+import { firstLine } from "./review.js";
 
-export const LOOP_SOURCE = "loop";
-export const LOOP_MIN_MS = 60_000;
-export const LOOP_MAX_MS = 24 * 60 * 60_000;
+const LOOP_SOURCE = "loop";
+const LOOP_MIN_MS = 60_000;
+const LOOP_MAX_MS = 24 * 60 * 60_000;
 /** 状态栏倒计时按分钟显示;每 30 秒重画一次就够,不逐秒重画。 */
-export const LOOP_REFRESH_MS = 30_000;
+const LOOP_REFRESH_MS = 30_000;
 
 export type Timer = { clear(): void };
 export type LoopSpec = {
@@ -72,8 +74,6 @@ export type LoopDeps = {
   changed?: () => void;
   report?: (message: string) => void;
 };
-
-const EXPLICIT: ReadonlySet<AgentRunNotice["source"]> = new Set(["user", "queued", "retry"]);
 
 export class LoopController {
   private loops: LoopState[] = [];
@@ -150,7 +150,6 @@ export class LoopController {
     return targets.length;
   }
 
-  /** 界面停止:清掉全部计时器,不写日志;重新打开时按“随上次运行结束”显示。 */
   /** 用户要求停下自动工作(空闲时按 Esc 取消了目标评估):与一轮被停下同样暂停,下一条消息之后恢复。 */
   pause(): void {
     if (this.pausedFlag) return;
@@ -158,6 +157,7 @@ export class LoopController {
     this.deps.changed?.();
   }
 
+  /** 界面停止:清掉全部计时器,不写日志;重新打开时按“随上次运行结束”显示。 */
   dispose(): void {
     this.stopped = true;
     for (const timer of this.timers.values()) timer.clear();
@@ -190,8 +190,8 @@ export class LoopController {
       this.deps.changed?.();
       return;
     }
-    if (EXPLICIT.has(notice.source)) this.pausedFlag = false;
-    this.settle(notice);
+    if (USER_WORK.has(notice.source)) this.pausedFlag = false;
+    afterActivity(this.deps.agent, notice, () => this.drain());
   }
 
   /**
@@ -203,13 +203,6 @@ export class LoopController {
     if (this.deps.yieldTo?.() || this.deps.ready?.() === false) return;
     const loop = this.loops.find((candidate) => candidate.owed);
     if (loop) this.fire(loop);
-  }
-
-  private settle(notice: AgentRunNotice): void {
-    const next = () => queueMicrotask(() => this.drain());
-    const receipt = this.deps.agent.activityReceipt;
-    if (receipt?.id === notice.id) receipt.completion.then(next, next);
-    else next();
   }
 
   private arm(loop: LoopState): void {
@@ -297,8 +290,6 @@ export class LoopController {
     }
   }
 }
-
-const firstLine = (text: string) => text.split("\n")[0] ?? text;
 
 function stopReason(notice: AgentRunNotice): string {
   if (notice.error !== undefined) return `its run failed: ${firstLine(errorMessage(notice.error))}`;

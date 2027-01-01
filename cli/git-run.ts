@@ -11,14 +11,14 @@ import { stopProcessTree } from "./process-tree.js";
 import { type ProjectTrustChoice, projectTrustDecision } from "./project-trust.js";
 import { findGitRoot } from "./prompt.js";
 import type { NumberedLine } from "./tools/diff.js";
-import { inside, realPath } from "./tools/fs.js";
+import { inside, isBinary, realPath } from "./tools/fs.js";
 import { DEFAULT_BYTES } from "./tools/truncate.js";
 
 /** 每条 git 命令的时限与标准输出上限。 */
-export const GIT_TIMEOUT_MS = 30_000;
-export const GIT_MAX_OUTPUT = 8 * 1024 * 1024;
+const GIT_TIMEOUT_MS = 30_000;
+const GIT_MAX_OUTPUT = 8 * 1024 * 1024;
 /** 未跟踪文件由本进程读;一页读入的正文合计不超过这么多,其余只列路径。 */
-export const UNTRACKED_TOTAL_BYTES = 2 * 1024 * 1024;
+const UNTRACKED_TOTAL_BYTES = 2 * 1024 * 1024;
 
 /** git 钉住的仓库:root 是工作树,gitDir 是它的 git 目录,main 是主检出(主检出里三者同根)。 */
 export type GitRepo = { root: string; gitDir: string; main: string };
@@ -95,7 +95,7 @@ export function gitAccess(cwd: string, choice: ProjectTrustChoice | undefined): 
 }
 
 /** 按 PATH 顺序找 git 的绝对路径;跳过空条目、相对条目和落在工作树或主检出里的条目。 */
-export function findGit(repo: GitRepo, path: string | undefined): string | undefined {
+function findGit(repo: GitRepo, path: string | undefined): string | undefined {
   const roots = [repo.root, repo.main].map((root) => {
     try {
       return realpathSync.native(root);
@@ -505,7 +505,7 @@ function readUntracked(root: string, paths: string[]): Untracked[] {
           note: `Content not shown: ${UNTRACKED_TOTAL_BYTES / 1024 / 1024} MiB of untracked files are already shown.`,
         };
       const bytes = readFileSync(full);
-      if (bytes.subarray(0, 8192).includes(0))
+      if (isBinary(bytes))
         return { path, bytes: bytes.length, note: "Content not shown: binary file." };
       budget -= bytes.length;
       return { path, bytes: bytes.length, text: bytes.toString("utf8") };
@@ -863,7 +863,7 @@ export async function readBlobs(
 // ---------- /review 的材料 ----------
 
 /** 审查规则文件的合计上限(字符);超出的只列路径。 */
-export const REVIEW_RULES_CHARS = 20_000;
+const REVIEW_RULES_CHARS = 20_000;
 /** 最多查这么多个目录里的 REVIEW.md。 */
 const REVIEW_RULE_DIRS = 200;
 

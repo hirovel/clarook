@@ -17,8 +17,8 @@ import { inside } from "./fs.js";
 
 export const MEMORY_HEADING = "## Memory (written by agent)";
 export const MEMORY_MAX_LINES = 200;
-export const MEMORY_MAX_BYTES = 8 * 1024;
-export const MEMORY_KINDS = ["preference", "correction", "project-fact", "reference"] as const;
+const MEMORY_MAX_BYTES = 8 * 1024;
+const MEMORY_KINDS = ["preference", "correction", "project-fact", "reference"] as const;
 export type MemoryKind = (typeof MEMORY_KINDS)[number];
 
 /** 把文件拆成"人写的部分"与"记忆节正文"(不含标题)。记忆节从标题起到下一个二级标题或文件尾。 */
