@@ -149,13 +149,15 @@ export function withCurrentDisplay(values: Preset, current: Preset): Preset {
 }
 
 const RESUMED_KEYS = ["model", "effort", "steeringMode", "followUpMode", "parts"] as const;
-type ResumedArgs = { preset?: string } & { [K in (typeof RESUMED_KEYS)[number]]?: unknown };
+/** 界面恢复时命令行可以盖过记录的项。shellOutput 只在这里:无界面恢复本来就不从记录取它。 */
+const OVERRIDE_KEYS = [...RESUMED_KEYS, "shellOutput"] as const;
+type ResumedArgs = { preset?: string } & { [K in (typeof OVERRIDE_KEYS)[number]]?: unknown };
 
 /** 这一次命令行明确给出的恢复项:显式参数,其次显式 --preset 里的值。 */
 function explicitResumed(
   args: ResumedArgs,
   presets: Record<string, Preset> | undefined,
-  key: (typeof RESUMED_KEYS)[number],
+  key: (typeof OVERRIDE_KEYS)[number],
 ): unknown {
   const preset = args.preset ? presets?.[args.preset] : undefined;
   return args[key] !== undefined ? args[key] : preset?.[key];
@@ -172,7 +174,7 @@ export function withExplicitResumed(
 ): { setup: SessionSetup; missing: string[] } {
   let values = restored.setup.values;
   let missing = restored.missing;
-  for (const key of RESUMED_KEYS) {
+  for (const key of OVERRIDE_KEYS) {
     const value = explicitResumed(args, presets, key);
     if (value === undefined) continue;
     values = setSetting(values, key, value);
@@ -192,7 +194,7 @@ export function explicitResumedArgs(
   values: Preset,
 ): Partial<CommonArgs> {
   const preset = given.preset ? presets?.[given.preset] : undefined;
-  const chosen = RESUMED_KEYS.filter((key) => {
+  const chosen = OVERRIDE_KEYS.filter((key) => {
     const value = explicitResumed(given, presets, key);
     return value !== undefined && sameSetting(getSetting(values, key), value);
   });

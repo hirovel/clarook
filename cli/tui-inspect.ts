@@ -384,7 +384,7 @@ function resultCostLines(
   if (caps.length)
     lines.push(
       aside(
-        `With a smaller command output limit, the same steps would have used less input: ${caps.join(", ")}. Setting for new sessions: shellOutput.`,
+        `With a smaller command output limit, the same steps would have used less input: ${caps.join(", ")}. Set shellOutput for new sessions, or resume with --shell-output.`,
       ),
     );
   return lines;

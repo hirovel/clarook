@@ -350,6 +350,15 @@ steps() { # steps <列> <行>
   shot 07-exit >/dev/null
   stop
 
+  # 恢复刚才的会话,命令行给的输出上限盖过它记录的 50 KiB:600 行里只留末尾 1 KiB。
+  start "$cols" "$rows" -c --shell-output 1
+  step "-c resumes the session" waitfor "○ Ready" 20
+  lit "!seq 1 600"
+  keys Enter
+  step "a resumed session takes --shell-output" waitany "^ *345 *$" 10
+  shot 07b-resume-limit >/dev/null
+  stop
+
   # 项目带 .clarook 扩展和 .mcp.json:界面在同一页列出扩展和服务器命令再问;跳过不加载,也不启动服务器。
   # --trust 本次直接加载,不问,也不记住。
   mkdir -p "$repo/.clarook/extensions"

@@ -1735,10 +1735,10 @@ describe("setup data and persistence", () => {
       await host.switchSession({ kind: "new" });
       const beforeRestore = requests;
       const restoredTerminal = new VirtualTerminal(60, 24);
-      // 命令行这一次明确给的强度盖过会话记录(与 once 的恢复相同);ready 在新视图接手时为 true。
+      // 命令行这一次明确给的强度与命令输出上限盖过会话记录(与 once 的恢复相同);ready 在新视图接手时为 true。
       // 路径里多一段 ./,与准备好的那份写法不同:仍是同一个会话。
       const spelled = `${dirname(original)}${sep}.${sep}${basename(original)}`;
-      const restartArgv = ["--resume", spelled, "--effort", "high"];
+      const restartArgv = ["--resume", spelled, "--effort", "high", "--shell-output", "8"];
       const restarted = await startTuiSession({
         boot,
         args: boot.resolve(parseCommonArgs(restartArgv)),
@@ -1752,6 +1752,9 @@ describe("setup data and persistence", () => {
         const [, left = ""] = restoredTerminal.raw.join("").split("\x1b[?1049l");
         expect(stripAnsi(left.split("\x1b[?1049h")[0] ?? "").trim()).toBe("");
         expect(restarted.app().setup().values.effort).toBe("high");
+        expect(restarted.app().setup().values.shellOutput).toBe(8);
+        const shell = restarted.app().agent.tools.find((tool) => tool.name === "bash");
+        expect(shell?.description).toContain("8 KiB");
         await vi.waitFor(() => expect(restarted.app().draft()).toBe("a recovered draft"));
         expect(requests).toBe(beforeRestore);
         expect(restarted.app().agent.pending.every((p) => p.paused)).toBe(true);
@@ -1789,6 +1792,8 @@ describe("setup data and persistence", () => {
         await restarted.close();
       }
       await host.switchSession({ kind: "resume", file: original });
+      // 这次没有给参数:沿用记录里的上限,不取配置的缺省。
+      expect(host.app().setup().values.shellOutput).toBe(8);
       expect(host.app().agent.queued).toBe(0);
       await host.app().command("/settings saveInputs off");
       host.app().setDraft("memory only");

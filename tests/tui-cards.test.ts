@@ -332,7 +332,7 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
     const long = carried(20000, "bash", 40000);
     const caps = (await costPage(long, {})).replace(/\s+/g, " ");
     expect(caps).toContain(
-      "used less input: ≈29% at 16 KiB, ≈39% at 8 KiB. Setting for new sessions: shellOutput.",
+      "used less input: ≈29% at 16 KiB, ≈39% at 8 KiB. Set shellOutput for new sessions, or resume with --shell-output.",
     );
     expect(await costPage(long, { shellOutput: 16 })).not.toContain("at 16 KiB");
     const narrow = await costPage(carried(1000), priced, 60);

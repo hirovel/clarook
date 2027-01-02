@@ -10,7 +10,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 - `/inspect usage` shows how much of the input was tool results, and lists the results that used the most: how many requests carried each one, the total tokens and the estimated cost. This replaces **Largest additions**.
 - The line after a long turn says what ran after the last file change: `then 5 commands, last ✓`, `last ✗` or `then no commands`. When the line does not fit, it drops the number of requests first, then the clock time.
 
-- `shellOutput` (`--shell-output`) sets how many KiB of `bash`, `powershell` and `!` command output the model gets, from 1 to 256. The default stays 50. `/inspect usage` estimates how much less input the session would have used at 16 and 8 KiB.
+- `shellOutput` (`--shell-output`) sets how many KiB of `bash`, `powershell` and `!` command output the model gets, from 1 to 256. The default stays 50. `/inspect usage` estimates how much less input the session would have used at 16 and 8 KiB. Given on the command line, it also changes a session you resume.
 
 ### Fixed
 
